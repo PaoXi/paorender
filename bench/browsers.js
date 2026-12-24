@@ -6,6 +6,7 @@ if (process.argv[3]) {
     const { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), out = {};
     for (const n of Object.keys(scenes)) {
       const r = await PaoRenderer.create({ threads }), sc = await scenes[n].make(), t = [], pr = [], cam = sc.camera; r.setSize(1280, 720, false); r.toneMapping = sc.toneMapping ?? 0; r.targetMs = r.budget = 0;
+      await r.render(sc.scene, cam); await r.lodsReady();
       for (let i = 0; i < 50; i++) { sc.update(5 + i / 30); cam.position.x += .001 * i; cam.updateMatrixWorld(); await r.render(sc.scene, cam); if (i > 15) { t.push(r.info.total); pr.push(r.info.present); } await new Promise(q => setTimeout(q)); }
       const d = r.ctx.getImageData(0, 0, 1280, 720).data; let h = 0; for (let i = 0; i < d.length; i++) h = Math.imul(h, 31) + d[i] | 0; const med = l => l.sort((x, y) => x - y)[l.length >> 1];
       out[n] = [med(t), med(pr), h]; r.dispose();

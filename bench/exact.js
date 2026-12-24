@@ -13,7 +13,7 @@ const bad = await g.evaluate(async () => {
       if (i >= 60 && i < 64) cam.position.x += .05; cam.updateMatrixWorld();   // brief camera move in the middle
       if (i === 20 || i === 72) for (const r of [a, c]) r.setSize(800, 450, false);      // resolution changes, once in motion and once at rest
       if (i === 27 || i === 74) for (const r of [a, c]) r.setSize(1280, 720, false);
-      await a.render(sc.scene, cam); await c.render(sc.scene, cam);
+      await a.render(sc.scene, cam); await c.render(sc.scene, cam); if (!i) await Promise.all([a.lodsReady(), c.lodsReady()]);
       const A = a.ctx.getImageData(0, 0, 1280, 720).data, C = c.ctx.getImageData(0, 0, 1280, 720).data; let d = 0; for (let k = 0; k < A.length; k++) if (A[k] !== C[k]) d++;
       worst = Math.max(worst, d); if (a.info.asleep && sharp < 0 && i >= 68) sharp = i - 67; if (i % 8 === 7) await new Promise(q => setTimeout(q));
     }

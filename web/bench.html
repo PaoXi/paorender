@@ -9,6 +9,7 @@ window.benchGL = async (name, n) => { const r = gl(), g = r.getContext(), px = n
 window.benchCPU = async (name, n, opt = {}, threads) => { const r = await PaoRenderer.create({ threads }); r.setSize(W, H, false); r.budget = r.targetMs = 0; Object.assign(r, opt); const sc = await scenes[name].make(); r.toneMapping = sc.toneMapping ?? 0; const S = { samples: 0, covered: 0, tilesDrawn: 0, tiles: 0, blocksDrawn: 0, blocks: 0, core: 0, setup: 0, present: 0 }; const o = await loop(sc, n, async () => { await r.render(sc.scene, sc.camera); for (const k in S) S[k] += r.info[k]; }); r.dispose(); for (const k in S) S[k] /= n + 15; return { ...o, ...S, triangles: r.info.triangles }; };
 window.quality = async (name, opt = {}, times = [5, 6.5, 8]) => {
   const c = await PaoRenderer.create(); c.targetMs = 0; c.setSize(W, H, false); Object.assign(c, opt); const g = gl(), sc = await scenes[name].make(), out = []; c.toneMapping = g.toneMapping = sc.toneMapping ?? 0;
+  sc.update(4.9); await c.render(sc.scene, sc.camera); await c.lodsReady();
   for (const t of times) {
     sc.update(t); g.render(sc.scene, sc.camera); await c.render(sc.scene, sc.camera);
     const A = new Uint8Array(W * H * 4), x = g.getContext(); x.readPixels(0, 0, W, H, x.RGBA, x.UNSIGNED_BYTE, A); const B = c.ctx.getImageData(0, 0, W, H).data;

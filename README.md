@@ -43,6 +43,7 @@ Like an eye, it spends effort where the picture changes.
 4. **CPU cores:** only as many workers wake as needed to finish a frame in `renderer.budget` ms (14; 0 = always all).
 5. **Always:** hidden surfaces are never lit; smooth areas are lit from 4 points per 8x8 or 4x4 block (`renderer.threshold`); antialiasing runs only on outline pixels.
 6. **Cut-outs (`alphaTest`, e.g. leaves):** each texture stores the lowest and highest opacity of every 4x4 texels, so whole blocks are known to be solid or hole without testing pixels, and solid ones hide what is behind them. This cut the CPU time of the `leaves` scene by 28% with the camera moving.
+7. **Detail levels:** in scenes with 150,000 triangles or more (`renderer.lodMinTriangles`), simplified copies of the meshes are made in a background worker. While the camera moves, each object uses the coarsest copy whose estimated error is under half a drawn pixel (`renderer.lodPixels`; 0 = off). Shadows may use copies within a quarter of a shadow-map texel (`renderer.lodShadow`), also at rest. At rest the objects themselves always have full detail. Simplification follows quadric error metrics (Garland & Heckbert 1997); the idea of detail levels is not new.
 
 **Automatic resolution:** if frames take longer than `renderer.targetMs` (33, about 30 fps; 0 = off) while the camera moves, fewer pixels are drawn; at rest the picture is always full resolution. The shadow map is kept when the resolution changes, so a change costs no slow frame of its own. This changes the canvas's own `width` and `height`, not its size on the page. Simulated weak PC, 2 threads (`node bench/weak.js`):
 
@@ -52,6 +53,7 @@ Like an eye, it spends effort where the picture changes.
 | `glass` | 57 ms | 27 ms | 57% |
 | `gallery` | 60 ms | 28 ms | 47% |
 | `leaves` | 83 ms | 29 ms | 45% |
+| `dense` (700,000 triangles) | 99 ms | 37 ms | 40% (the lowest allowed) |
 
 **Browsers:** tested in Chromium and in Firefox 162, both on Linux. All 9 scenes come out byte for byte the same in both, at similar speed (`node bench/browsers.js`). Safari is untested.
 
