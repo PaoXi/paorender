@@ -57,3 +57,6 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).
+
+## License
+MIT, see LICENSE. The test assets above keep their own licenses.
