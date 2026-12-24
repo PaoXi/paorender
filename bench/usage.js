@@ -7,7 +7,7 @@ for (const [label, mode] of [['still', 'still'], ['one moving object', 'product'
   await g.evaluate(async (mode, kind) => {
     const THREE = await import('three'), { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), sc = await scenes.product.make(); sc.update(1); let r, draw; window.frames = 0;
     if (kind === 'software') { r = new THREE.WebGLRenderer({ antialias: true }); r.shadowMap.enabled = true; r.setSize(1280, 720, false); const px = new Uint8Array(4), x = r.getContext(); draw = () => { r.render(sc.scene, sc.camera); x.readPixels(0, 0, 1, 1, x.RGBA, x.UNSIGNED_BYTE, px); }; }
-    else { r = await PaoRenderer.create(); r.setSize(1280, 720, false); r.reuse = kind === 'ours'; draw = () => r.render(sc.scene, sc.camera); }
+    else { r = await PaoRenderer.create(); r.setSize(1280, 720, false); r.reuse = kind === 'ours'; r.targetMs = 0; draw = () => r.render(sc.scene, sc.camera); }
     let t = 1; const loop = async () => { const a = performance.now(); if (mode === 'product') sc.update(t += 1 / 30); await draw(); window.frames++; setTimeout(loop, Math.max(0, 1000 / 30 - (performance.now() - a))); }; loop();
   }, mode, kind);
   await new Promise(r => setTimeout(r, 4000)); const pid = b.process().pid, a = ticks(pid), f = await g.evaluate(() => frames), t0 = Date.now(); await new Promise(r => setTimeout(r, 6000));

@@ -43,7 +43,16 @@ Like an eye, it spends effort where the picture changes.
 4. **CPU cores:** only as many workers wake as needed to finish a frame in `renderer.budget` ms (14; 0 = always all).
 5. **Always:** hidden surfaces are never lit; smooth areas are lit from 4 points per 8x8 or 4x4 block (`renderer.threshold`); antialiasing runs only on outline pixels.
 
-`renderer.targetMs = 20` also lowers the resolution while the camera moves if frames take longer than that, and returns to full resolution at rest. Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
+**Automatic resolution:** if frames take longer than `renderer.targetMs` (33, about 30 fps; 0 = off) while the camera moves, fewer pixels are drawn; at rest the picture is always full resolution. This changes the canvas's own `width` and `height`, not its size on the page. Simulated weak PC, 2 threads (`node bench/weak.js`):
+
+| Scene | Fixed resolution | Automatic | Resolution while moving |
+|---|---|---|---|
+| `bottle` | 42 ms | 29 ms | 80% |
+| `glass` | 62 ms | 27 ms | 57% |
+| `gallery` | 68 ms | 29 ms | 47% |
+| `leaves` | 152 ms | 44 ms | 40% (the lowest allowed) |
+
+Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
 
 How much is redrawn, 1280x720, still camera (`node bench/attention.js`):
 
@@ -64,6 +73,7 @@ What is left over the minimum is mostly surfaces that turn but look the same, su
 
 ## Tried and dropped
 - **Carrying colours along while the camera moves** (reprojecting the last frame, with some blocks lit again to check the guesses). Up to a third of the pixels needed no light, but finding a pixel in the last frame costs about as much as drawing it, because smooth areas are already lit from 4 points per block. Even when every guess was trusted, CPU use was between 9% worse and 3% better, and the picture was visibly worse.
+- **Coarser lighting while the camera moves** (one light sample per 2x2 pixels, textures still per pixel). Unchecked it saved 5-20%, but showed dashed edges and blocky reflections. With checks that removed those, at most about 6% was left. Drawing at 90% resolution usually saves more.
 - **Testing a pixel's 17 shadow samples exactly** before lighting it again: slower than lighting it.
 - **Redrawing the shadow map by 8x8 blocks:** the bookkeeping cost as much as it saved.
 
@@ -84,7 +94,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` automatic resolution, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).

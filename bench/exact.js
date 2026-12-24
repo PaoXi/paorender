@@ -6,7 +6,7 @@ await g.goto('http://localhost:8434/bench.html'); await g.waitForFunction('windo
 const bad = await g.evaluate(async () => {
   const { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), out = {};
   for (const n of Object.keys(scenes)) {
-    const a = await PaoRenderer.create({ threads: 4 }), c = await PaoRenderer.create({ threads: 4 }); a.setSize(1280, 720, false); c.setSize(1280, 720, false); c.reuse = false;
+    const a = await PaoRenderer.create({ threads: 4 }), c = await PaoRenderer.create({ threads: 4 }); a.setSize(1280, 720, false); c.setSize(1280, 720, false); c.reuse = false; a.targetMs = c.targetMs = 0;
     const sc = await scenes[n].make(); a.toneMapping = c.toneMapping = sc.toneMapping ?? 0; sc.update(5); let cam = sc.camera.clone(); let worst = 0, sharp = -1;
     for (let i = 0; i < 80; i++) {
       if (i < 68) sc.update(5 + i / 30);                    // things move, then rest

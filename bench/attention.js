@@ -5,7 +5,7 @@ await g.goto('http://localhost:8437/bench.html'); await g.waitForFunction('windo
 const out = await g.evaluate(async only => {
   const { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), out = {}, W = 1280, H = 720, N = 40, med = a => a.sort((x, y) => x - y)[a.length >> 1];
   for (const n of only ? only.split(',') : Object.keys(scenes)) {
-    const r = await PaoRenderer.create(); r.budget = 0; r.setSize(W, H, false); const sc = await scenes[n].make(); r.toneMapping = sc.toneMapping ?? 0; sc.update(5); const cam = sc.camera.clone(); cam.updateMatrixWorld();
+    const r = await PaoRenderer.create(); r.budget = r.targetMs = 0; r.setSize(W, H, false); const sc = await scenes[n].make(); r.toneMapping = sc.toneMapping ?? 0; sc.update(5); const cam = sc.camera.clone(); cam.updateMatrixWorld();
     let prev, px = 0, bl = 0, drawn = 0, samples = 0, shaded = 0; const ms = [], total = r.stride * r.rows / 64;
     for (let i = 0; i < N + 5; i++) {
       sc.update(5 + i / 30); await r.render(sc.scene, cam); if (i % 8 === 7) await new Promise(q => setTimeout(q));
