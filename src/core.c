@@ -53,7 +53,7 @@ typedef struct {
 typedef struct { u32 first, count, draw, slot; } Job;
 typedef struct { u32 next, n, e[30]; } Chunk;
 typedef struct { u64 key; u32 n, pad; } Kept;
-typedef struct { u32 w, h, levels, clamp, bytes, off[15]; } Tex;   // bytes: 1 = RGBA8 data map, 0 = linear colour, 15 bits per channel
+typedef struct { u32 w, h, levels, clamp, bytes, off[15], cell[15]; } Tex;   // bytes: 1 = RGBA8 data map, 0 = linear colour, 15 bits per channel
 typedef struct { u32 levels; f32 maxmip; u32 ptr[16], size[16]; } Env;  // octahedral maps, float RGBA, 1 texel border
 
 static Frame F;
@@ -68,7 +68,7 @@ typedef struct {
   v4 eacc[TILE*TILE], bb[64][2], eb[64][2]; u64 want[64], out[64], full, sd, se; int opaque; unsigned short epos[TILE*TILE];
   u64 em[64], sf[64]; f32 hiz[64], hizSave[64], thr;
   u32 samples, covered, blocks, pixels, lastid, lastg; int ox, oy, curb, shadow;
-  u32 list[LISTN];
+  u32 list[LISTN], order[LISTN/16];
 } TileCtx;
 typedef struct { u32 box; f32 z0, z1; } Look;          // a box of the shadow map (8 texel units) and the depths compared there
 typedef struct { Look px, edge; u32 mode, pad; u64 th; } Block;   // what an 8x8 block remembers: where it looks in the shadow map, how it was shaded, its glass
@@ -215,21 +215,25 @@ static void tri_job(const View *w, const Job *j, Bins *bins, u64 h) {
 }
 
 // ---------- visibility ----------
-static v4 solid4(int shadow, const Tri *t, v4 px, v4 py);   // alphaTest mask
+// Cut-outs (alphaTest). One setup per triangle: texture coordinates as straight lines on screen, mip level, limit.
+typedef struct { const Tri *t; const Tex *x; f32 x0, y0, w0, wA, wB, u0, uA, uB, v0, vA, vB, f, lim; int l; } Cut;
+static void cut_setup(Cut *q, int shadow, const Tri *t);
+static v4 solid4(const Cut *q, v4 px, v4 py);
+static int cut_box(const Cut *q, f32 X, f32 Y, f32 w, f32 h);   // 1 all solid, 0 all hole, -1 mixed
 INL v4 edge4(const Tri *t, int i, v4 px, f32 py) {
   v4 e = add(mul(S(t->A[i]), sub(px, S(t->cx[i]))), S(t->B[i]*(py - t->cy[i])));
   return wasm_v128_or(wasm_f32x4_gt(e, S(0)), wasm_v128_and(wasm_f32x4_eq(e, S(0)), wasm_u32x4_splat(t->incl[i])));
 }
 INL v4 inside(const Tri *t, v4 px, f32 py) { return wasm_v128_and(edge4(t,0,px,py), wasm_v128_and(edge4(t,1,px,py), edge4(t,2,px,py))); }
 INL v4 depth4(const Tri *t, v4 px, f32 py) { return add(S(t->iw0 + t->iwB*(py - t->y0)), mul(S(t->iwA), sub(px, S(t->x0)))); }
-INL int span(TileCtx *c, const Tri *t, u32 id, int x, int y, int full) {   // tile-local, x multiple of 4
+INL int span(TileCtx *c, const Tri *t, u32 id, int x, int y, int full, const Cut *cut) {   // tile-local, x multiple of 4
   int o = AT(x, y); f32 fy = c->oy + y + .5f;
   v4 px = add(S(c->ox + x + .5f), wasm_f32x4_const(0,1,2,3)), z = depth4(t, px, fy), old = wasm_v128_load(c->iw + o);
   v4 oid = wasm_v128_load(c->id + o), nid = wasm_u32x4_splat(id), m = wasm_v128_or(wasm_f32x4_gt(z, old), wasm_v128_and(wasm_f32x4_eq(z, old), wasm_u32x4_gt(nid, oid)));
   if (!wasm_v128_any_true(m)) return 0;
   if (!full) m = wasm_v128_and(m, inside(t, px, fy));
   if (!wasm_v128_any_true(m)) return 0;
-  if (t->group >> 31) { m = wasm_v128_and(m, solid4(c->shadow, t, px, S(fy))); if (!wasm_v128_any_true(m)) return 0; }
+  if (cut) { m = wasm_v128_and(m, solid4(cut, px, S(fy))); if (!wasm_v128_any_true(m)) return 0; }
   wasm_v128_store(c->iw + o, sel(z, old, m));
   wasm_v128_store(c->id + o, sel(nid, oid, m));
   return 1;
@@ -248,15 +252,17 @@ static void raster(TileCtx *c, const Tri *t, u32 id, u64 mask, int ring) {
   if (y0 < -r) y0 = -r;
   if (x1 > 63+r) x1 = 63+r;
   if (y1 > 63+r) y1 = 63+r;
+  Cut cs; const Cut *cut = 0; if (t->group >> 31) { cut_setup(&cs, c->shadow, t); cut = &cs; }
   if (x1 - x0 < 12 && y1 - y0 < 12) {
-    for (int y = y0; y <= y1; y++) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, y, 0);
+    if (cut) { int k = cut_box(cut, c->ox + (x0 & ~3) + .5f, c->oy + y0 + .5f, (x1 | 3) - (x0 & ~3), y1 - y0); if (!k) return; if (k > 0) cut = 0; }
+    for (int y = y0; y <= y1; y++) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, y, 0, cut);
     return;
   }
   if (r) {
-    if (y0 < 0) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, -1, 0);
-    if (y1 > 63) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, 64, 0);
-    if (x0 < 0) for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < 64; y++) span(c, t, id, -4, y, 0);
-    if (x1 > 63) for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < 64; y++) span(c, t, id, 64, y, 0);
+    if (y0 < 0) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, -1, 0, cut);
+    if (y1 > 63) for (int x = x0 & ~3; x <= x1; x += 4) span(c, t, id, x, 64, 0, cut);
+    if (x0 < 0) for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < 64; y++) span(c, t, id, -4, y, 0, cut);
+    if (x1 > 63) for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < 64; y++) span(c, t, id, 64, y, 0, cut);
     x0 = CLAMP(x0, 0, 63); x1 = CLAMP(x1, 0, 63); y0 = CLAMP(y0, 0, 63); y1 = CLAMP(y1, 0, 63);
   }
   for (int by = y0 >> 3; by <= y1 >> 3; by++) for (int bx = x0 >> 3; bx <= x1 >> 3; bx++) {
@@ -270,9 +276,10 @@ static void raster(TileCtx *c, const Tri *t, u32 id, u64 mask, int ring) {
       out |= hi < -eps; full &= lo > eps;
     }
     if (out) continue;
+    const Cut *here = cut; if (cut) { int k = cut_box(cut, X, Y, 7, 7); if (!k) continue; if (k > 0) here = 0; }
     int hit = 0;
-    for (int y = by*8; y < by*8 + 8; y++) { hit |= span(c, t, id, bx*8, y, full); hit |= span(c, t, id, bx*8 + 4, y, full); }
-    if (hit && full && !(t->group >> 31)) {
+    for (int y = by*8; y < by*8 + 8; y++) { hit |= span(c, t, id, bx*8, y, full, here); hit |= span(c, t, id, bx*8 + 4, y, full, here); }
+    if (hit) {                                          // blocks fill up from several pieces, so any hit can raise the floor
       v4 m = S(1e30f);
       for (int y = by*8; y < by*8 + 8; y++) m = vmin(m, vmin(wasm_v128_load(c->iw + AT(bx*8, y)), wasm_v128_load(c->iw + AT(bx*8 + 4, y))));
       f32 q[4]; wasm_v128_store(q, m); c->hiz[by*8 + bx] = fmn(fmn(q[0], q[1]), fmn(q[2], q[3]));
@@ -285,12 +292,17 @@ INL f32 hmin(v4 v) { f32 q[4]; wasm_v128_store(q, v); return fmn(fmn(q[0],q[1]),
 INL f32 hmax(v4 v) { f32 q[4]; wasm_v128_store(q, v); return fmx(fmx(q[0],q[1]),fmx(q[2],q[3])); }
 static u32 fill_list(const View *w, TileCtx *c, u32 ti, u32 *trans) {   // opaque ids from the front, transparent from the back
   u32 n = 0, m = LISTN, nT = w->tx*w->ty, *heads = (u32 *)w->heads, lim = w->shadow ? ~0u : F.tslot;
-  for (u32 t = 0; t < F.nThreads; t++) {
+  u32 from[MAXT + 1], k = 0, most = 0; from[0] = 0;
+  for (u32 t = 0; t < F.nThreads; t++) {                // each thread listed its triangles near to far, newest chunk first
     const Chunk *base = (Chunk *)w->chunks + t*w->cap;
-    for (u32 k = heads[t*nT + ti]; k; k = base[k].next) {
-      if (n + 32 > m) { F.overflow = 1; break; }
-      for (u32 i = 0; i < base[k].n; i++) { u32 e = base[k].e[i]; if (e > lim) c->list[--m] = e; else c->list[n++] = e; }
-    }
+    for (u32 i = heads[t*nT + ti]; i && k < LISTN/16; i = base[i].next) c->order[k++] = i;
+    from[t + 1] = k; if (k - from[t] > most) most = k - from[t];
+  }
+  for (u32 q = 1; q <= most; q++) for (u32 t = 0; t < F.nThreads; t++) {   // take turns, so the whole list runs roughly near to far
+    if (from[t] + q > from[t + 1]) continue;
+    const Chunk *h = (Chunk *)w->chunks + t*w->cap + c->order[from[t + 1] - q];
+    if (n + 32 > m) { F.overflow = 1; break; }
+    for (u32 i = 0; i < h->n; i++) { u32 e = h->e[i]; if (e > lim) c->list[--m] = e; else c->list[n++] = e; }
   }
   *trans = m; return n;
 }
@@ -372,17 +384,65 @@ INL v4 texlod(const Tex *t, f32 u, f32 v, f32 lod) {
   else { int l = (int)lod; r = bilin(t, l, u, v); r = add(r, mul(S(lod - l), sub(bilin(t, l+1, u, v), r))); }
   return mul(r, S(tscale(t)));
 }
-static __attribute__((noinline)) v4 solid4(int shadow, const Tri *t, v4 px, v4 py) {
+static void cut_setup(Cut *q, int shadow, const Tri *t) {
   const View *w = &F.v[shadow]; const Draw *d = (Draw *)w->draws + t->draw; const Tex *tx = (Tex *)d->tex; const Vert *V = (Vert *)w->verts, *a = V + t->v[0], *b = V + t->v[1], *e = V + t->v[2];
-  v4 dx = sub(px, S(t->x0)), dy = sub(py, S(t->y0)), q1 = add(mul(dx, S(t->q1A)), mul(dy, S(t->q1B))), q2 = add(mul(dx, S(t->q2A)), mul(dy, S(t->q2B)));
-  if (shadow) { q1 = mul(q1, S(1.f/b->iw)); q2 = mul(q2, S(1.f/e->iw)); }
-  else { v4 z = dvd(S(1), add(S(t->iw0), add(mul(dx, S(t->iwA)), mul(dy, S(t->iwB))))); q1 = mul(q1, z); q2 = mul(q2, z); }
-  f32 e1u = b->u - a->u, e1v = b->v - a->v, e2u = e->u - a->u, e2v = e->v - a->v, u[4], v[4], r[4];
-  wasm_v128_store(u, add(S(a->u), add(mul(q1, S(e1u)), mul(q2, S(e2u))))); wasm_v128_store(v, add(S(a->v), add(mul(q1, S(e1v)), mul(q2, S(e2v)))));
+  f32 k1 = shadow ? 1.f/b->iw : 1, k2 = shadow ? 1.f/e->iw : 1, e1u = (b->u - a->u)*k1, e1v = (b->v - a->v)*k1, e2u = (e->u - a->u)*k2, e2v = (e->v - a->v)*k2;
+  q->t = t; q->x = tx; q->x0 = t->x0; q->y0 = t->y0; q->w0 = shadow ? 1 : t->iw0; q->wA = shadow ? 0 : t->iwA; q->wB = shadow ? 0 : t->iwB;
+  q->u0 = a->u*q->w0; q->uA = a->u*q->wA + t->q1A*e1u + t->q2A*e2u; q->uB = a->u*q->wB + t->q1B*e1u + t->q2B*e2u;
+  q->v0 = a->v*q->w0; q->vA = a->v*q->wA + t->q1A*e1v + t->q2A*e2v; q->vB = a->v*q->wB + t->q1B*e1v + t->q2B*e2v;
   // mip level from texel area / pixel area of the triangle
-  f32 px2 = __builtin_fabsf((b->sx - a->sx)*(e->sy - a->sy) - (e->sx - a->sx)*(b->sy - a->sy)), rho = __builtin_fabsf(e1u*e2v - e1v*e2u)*tx->w*tx->h/fmx(px2, 1e-6f);
-  for (int i = 0; i < 4; i++) r[i] = wasm_f32x4_extract_lane(texlod(tx, u[i], v[i], rho > 1 ? .5f*log2a(rho) : 0), 3)*d->opacity;
-  return wasm_f32x4_ge(wasm_v128_load(r), S(d->atest));
+  f32 px2 = __builtin_fabsf((b->sx - a->sx)*(e->sy - a->sy) - (e->sx - a->sx)*(b->sy - a->sy)), rho = __builtin_fabsf((b->u - a->u)*(e->v - a->v) - (b->v - a->v)*(e->u - a->u))*tx->w*tx->h/fmx(px2, 1e-6f);
+  f32 lod = rho > 1 ? fmn(.5f*log2a(rho), tx->levels - 1) : 0; if (lod < 0) lod = 0;
+  q->l = (int)lod; q->f = lod - q->l; if (q->f <= .004f) q->f = 0;
+  q->lim = d->atest/fmx(d->opacity, 1e-6f)*(tx->bytes ? 255.f : 32767.f);   // in stored units
+}
+INL v4 alpha4(const Tex *t, int l, v4 u, v4 v) {        // bilinear, opacity channel only
+  int w = t->w >> l, h = t->h >> l; if (w < 1) w = 1; if (h < 1) h = 1;
+  if (!t->clamp) { u = sub(u, wasm_f32x4_floor(u)); v = sub(v, wasm_f32x4_floor(v)); }
+  v4 x = sub(mul(u, S(w)), S(.5f)), y = sub(mul(v, S(h)), S(.5f)), fx = wasm_f32x4_floor(x), fy = wasm_f32x4_floor(y); _Alignas(16) int xi[4], yi[4]; f32 c[4][4];
+  wasm_v128_store(xi, wasm_i32x4_trunc_sat_f32x4(fx)); wasm_v128_store(yi, wasm_i32x4_trunc_sat_f32x4(fy)); x = sub(x, fx); y = sub(y, fy); u32 p = t->off[l];
+  for (int i = 0; i < 4; i++) {
+    int a = xi[i], b = yi[i], e = a + 1, g = b + 1;
+    if (t->clamp) { a = CLAMP(a, 0, w-1); e = CLAMP(e, 0, w-1); b = CLAMP(b, 0, h-1); g = CLAMP(g, 0, h-1); }
+    else { if (a < 0) a += w; if (b < 0) b += h; if (a >= w) a -= w; if (b >= h) b -= h; if (e >= w) e -= w; if (g >= h) g -= h; }
+    b *= w; g *= w;
+#define AL(n) (t->bytes ? ((unsigned char *)p)[(n)*4 + 3] : ((unsigned short *)p)[(n)*4 + 3])
+    c[0][i] = AL(b + a); c[1][i] = AL(b + e); c[2][i] = AL(g + a); c[3][i] = AL(g + e);
+  }
+  v4 A = wasm_v128_load(c[0]), B = wasm_v128_load(c[2]); A = add(A, mul(x, sub(wasm_v128_load(c[1]), A))); B = add(B, mul(x, sub(wasm_v128_load(c[3]), B)));
+  return add(A, mul(y, sub(B, A)));
+}
+static __attribute__((noinline)) v4 solid4(const Cut *q, v4 px, v4 py) {
+  v4 dx = sub(px, S(q->x0)), dy = sub(py, S(q->y0)), w = dvd(S(1), add(S(q->w0), add(mul(dx, S(q->wA)), mul(dy, S(q->wB)))));
+  v4 u = mul(w, add(S(q->u0), add(mul(dx, S(q->uA)), mul(dy, S(q->uB))))), v = mul(w, add(S(q->v0), add(mul(dx, S(q->vA)), mul(dy, S(q->vB)))));
+  v4 a = alpha4(q->x, q->l, u, v); if (q->f > 0) a = add(a, mul(S(q->f), sub(alpha4(q->x, q->l + 1, u, v), a)));
+  return wasm_f32x4_ge(a, S(q->lim));
+}
+// Lowest and highest opacity a box of pixels can read, from 4x4 texel summaries
+static int cut_box(const Cut *q, f32 X, f32 Y, f32 w, f32 h) {
+  const Tex *t = q->x; if (!t->cell[0]) return -1;
+  v4 dx = wasm_f32x4_make(X - q->x0, X + w - q->x0, X - q->x0, X + w - q->x0), dy = wasm_f32x4_make(Y - q->y0, Y - q->y0, Y + h - q->y0, Y + h - q->y0), iw = add(S(q->w0), add(mul(dx, S(q->wA)), mul(dy, S(q->wB))));
+  if (hmin(iw) <= 1e-9f) return -1;
+  v4 u = dvd(add(S(q->u0), add(mul(dx, S(q->uA)), mul(dy, S(q->uB)))), iw), v = dvd(add(S(q->v0), add(mul(dx, S(q->vA)), mul(dy, S(q->vB)))), iw);
+  f32 u0 = hmin(u), u1 = hmax(u), v0 = hmin(v), v1 = hmax(v), lo = 1e9f, hi = -1; if (!(u1 - u0 < 1 && v1 - v0 < 1)) return -1;
+  if (!t->clamp) { f32 a = __builtin_floorf(u0), b = __builtin_floorf(v0); u0 -= a; u1 -= a; v0 -= b; v1 -= b; }
+  for (int l = q->l; l <= q->l + (q->f > 0); l++) {
+    int W = t->w >> l, H = t->h >> l; if (W < 1) W = 1; if (H < 1) H = 1;
+    int x0 = (int)__builtin_floorf(u0*W - .52f), x1 = (int)__builtin_floorf(u1*W - .48f), y0 = (int)__builtin_floorf(v0*H - .52f), y1 = (int)__builtin_floorf(v1*H - .48f), cw = (W + 3) >> 2;
+    if (x1 - x0 > 24 || y1 - y0 > 24) return -1;
+    if (t->clamp) { x0 = CLAMP(x0, 0, W-1); x1 = CLAMP(x1, 0, W-1); y0 = CLAMP(y0, 0, H-1); y1 = CLAMP(y1, 0, H-1); }
+    const unsigned short *cell = (unsigned short *)t->cell[l];
+    for (int y = y0; y <= y1;) {
+      int yy = y < 0 ? y + H : y >= H ? y - H : y; if (yy < 0 || yy >= H) return -1;
+      for (int x = x0; x <= x1;) {
+        int xx = x < 0 ? x + W : x >= W ? x - W : x; if (xx < 0 || xx >= W) return -1;
+        const unsigned short *k = cell + ((yy >> 2)*cw + (xx >> 2))*2; lo = fmn(lo, k[0]); hi = fmx(hi, k[1]); if (lo < q->lim && hi >= q->lim) return -1;
+        int n = 4 - (xx & 3); if (n > W - xx) n = W - xx; x += n;
+      }
+      int n = 4 - (yy & 3); if (n > H - yy) n = H - yy; y += n;
+    }
+  }
+  return lo > q->lim*1.0001f + .01f ? 1 : hi < q->lim*.9999f - .01f ? 0 : -1;
 }
 INL int same4(const u32 *id) { return id[0] == id[1] && id[0] == id[2] && id[0] == id[3]; }
 INL void transpose(v4 *r) {
@@ -824,26 +884,46 @@ INL v4 edgeS(const Tri *t, int i, v4 px, v4 py) {
   v4 e = add(mul(S(t->A[i]), sub(px, S(t->cx[i]))), mul(S(t->B[i]), sub(py, S(t->cy[i]))));
   return wasm_v128_or(wasm_f32x4_gt(e, S(0)), wasm_v128_and(wasm_f32x4_eq(e, S(0)), wasm_u32x4_splat(t->incl[i])));
 }
+INL u32 sample_rows(TileCtx *c, const Tri *t, u32 id, int y0, int y1, u64 range, const Cut *cut) {
+  const v4 sx = wasm_v128_load(SX), sy = wasm_v128_load(SY); u32 hits = 0;
+  for (int y = y0; y <= y1; y++) for (u64 m = c->em[y] & range; m; m &= m - 1) {
+    int x = __builtin_ctzll(m), o = y*TILE + x; v4 px = add(S(c->ox + x), sx), py = add(S(c->oy + y), sy), old = wasm_v128_load(c->iws[o]);
+    v4 z = add(add(S(t->iw0), mul(S(t->iwB), sub(py, S(t->y0)))), mul(S(t->iwA), sub(px, S(t->x0))));
+    v4 oid = wasm_v128_load(c->ids[o]), nid = wasm_u32x4_splat(id), k = wasm_v128_or(wasm_f32x4_gt(z, old), wasm_v128_and(wasm_f32x4_eq(z, old), wasm_u32x4_gt(nid, oid)));
+    if (!wasm_v128_any_true(k)) continue;
+    k = wasm_v128_and(k, wasm_v128_and(edgeS(t,0,px,py), wasm_v128_and(edgeS(t,1,px,py), edgeS(t,2,px,py)))); if (!wasm_v128_any_true(k)) continue;
+    if (cut) { k = wasm_v128_and(k, solid4(cut, px, py)); if (!wasm_v128_any_true(k)) continue; }
+    wasm_v128_store(c->iws[o], sel(z, old, k)); wasm_v128_store(c->ids[o], sel(nid, oid, k)); hits++;
+  }
+  return hits;
+}
 static void sample_raster(TileCtx *c, const u32 *list, u32 n) {   // 4 samples per outline pixel, one SIMD test each
-  int lo = 64, hi = -1; const v4 sx = wasm_v128_load(SX), sy = wasm_v128_load(SY);
+  int lo = 64, hi = -1; u64 used = 0; f32 far[64]; u32 cnt[64], fresh[64];
+  __builtin_memset(far, 0, sizeof far); __builtin_memset(cnt, 0, sizeof cnt); __builtin_memset(fresh, 0, sizeof fresh);
   for (int y = 0; y < 64; y++) for (u64 m = c->em[y]; m; m &= m - 1) {
-    int x = __builtin_ctzll(m), o = y*TILE + x; if (y < lo) lo = y;
-    hi = y; wasm_v128_store(c->ids[o], wasm_i32x4_splat(0));
+    int x = __builtin_ctzll(m), o = y*TILE + x, b = (y >> 3)*8 + (x >> 3); used |= 1ull << b; cnt[b]++; if (y < lo) lo = y;
+    hi = y;
+    wasm_v128_store(c->ids[o], wasm_i32x4_splat(0));
     if (!(c->sf[y] >> x & 1)) { c->sf[y] |= 1ull << x; wasm_v128_store(c->iws[o], S(c->iwSave[AT(x, y)])); }
   }
   for (u32 i = 0; i < n; i++) {
     u32 id = list[i]; const Tri *t = TRI(id); int x0 = t->ax0 - c->ox, x1 = t->ax1 - c->ox, y0 = t->ay0 - c->oy, y1 = t->ay1 - c->oy;
     if (x1 < 0 || y1 < lo || x0 > 63 || y0 > hi) continue;
-    x0 = CLAMP(x0, 0, 63); x1 = CLAMP(x1, 0, 63); y0 = CLAMP(y0, lo, hi); y1 = CLAMP(y1, lo, hi);
+    x0 = CLAMP(x0, 0, 63); x1 = CLAMP(x1, 0, 63); y0 = CLAMP(y0, lo, hi); y1 = CLAMP(y1, lo, hi); Cut cs; int cut = t->group >> 31, ready = 0;
     u64 range = (~0ull >> (63 - x1)) & (~0ull << x0);
-    for (int y = y0; y <= y1; y++) for (u64 m = c->em[y] & range; m; m &= m - 1) {
-      int x = __builtin_ctzll(m), o = y*TILE + x; v4 px = add(S(c->ox + x), sx), py = add(S(c->oy + y), sy), old = wasm_v128_load(c->iws[o]);
-      v4 z = add(add(S(t->iw0), mul(S(t->iwB), sub(py, S(t->y0)))), mul(S(t->iwA), sub(px, S(t->x0))));
-      v4 oid = wasm_v128_load(c->ids[o]), nid = wasm_u32x4_splat(id), k = wasm_v128_or(wasm_f32x4_gt(z, old), wasm_v128_and(wasm_f32x4_eq(z, old), wasm_u32x4_gt(nid, oid)));
-      if (!wasm_v128_any_true(k)) continue;
-      k = wasm_v128_and(k, wasm_v128_and(edgeS(t,0,px,py), wasm_v128_and(edgeS(t,1,px,py), edgeS(t,2,px,py)))); if (!wasm_v128_any_true(k)) continue;
-      if (t->group >> 31) { k = wasm_v128_and(k, solid4(0, t, px, py)); if (!wasm_v128_any_true(k)) continue; }
-      wasm_v128_store(c->iws[o], sel(z, old, k)); wasm_v128_store(c->ids[o], sel(nid, oid, k));
+    if (!cut && x1 - x0 < 12 && y1 - y0 < 12) { sample_rows(c, t, id, y0, y1, range, 0); continue; }   // small: just try its pixels
+    u64 q = boxmask(x0, x1, y0, y1) & used; int big = q & (q - 1) ? 1 : 0;
+    for (; q; q &= q - 1) {                             // block by block: skip those where it is behind every sample, off the triangle, or all hole
+      int b = __builtin_ctzll(q), bx = (b & 7)*8, by = (b >> 3)*8, test = cut; f32 X = c->ox + bx, Y = c->oy + by;
+      f32 mz = t->iw0 + t->iwA*(X + (t->iwA > 0 ? 8 : 0) - t->x0) + t->iwB*(Y + (t->iwB > 0 ? 8 : 0) - t->y0);
+      if (mz*1.00001f < far[b] || (big && outside(t, X, Y, 8))) continue;
+      if (cut) { if (!ready) { cut_setup(&cs, 0, t); ready = 1; } int k = cut_box(&cs, X, Y, 8, 8); if (!k) continue; if (k > 0) test = 0; }
+      fresh[b] += sample_rows(c, t, id, by < y0 ? y0 : by, y1 < by + 7 ? y1 : by + 7, range & 0xffull << bx, test ? &cs : 0);
+      if (fresh[b] >= cnt[b]) {                         // enough new samples to be worth looking up the farthest again
+        v4 f = S(1e30f); fresh[b] = 0;
+        for (int y = by; y < by + 8; y++) for (u64 m = c->em[y] & 0xffull << bx; m; m &= m - 1) f = vmin(f, wasm_v128_load(c->iws[y*TILE + __builtin_ctzll(m)]));
+        far[b] = hmin(f);
+      }
     }
   }
 }
@@ -1122,6 +1202,16 @@ __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
 EXPORT(tex_level0) void tex_level0(u32 dst, const unsigned char *src, u32 n, const f32 *lut, u32 bytes) {
   if (bytes) { __builtin_memcpy((void *)dst, src, n*4); return; }
   unsigned short *d = (unsigned short *)dst; for (u32 i = 0; i < n*4; i++) d[i] = (unsigned short)(((i & 3) == 3 || !lut ? src[i]*(1.f/255.f) : lut[src[i]])*32767.f + .5f);
+}
+EXPORT(tex_cells) void tex_cells(Tex *t) {               // lowest and highest opacity around every 4x4 texels, for cut-outs
+  for (u32 l = 0; l < t->levels; l++) {
+    int w = t->w >> l, h = t->h >> l; if (w < 1) w = 1; if (h < 1) h = 1; u32 p = t->off[l]; unsigned short *o = (unsigned short *)t->cell[l];
+    for (int y = 0; y < h; y += 4) for (int x = 0; x < w; x += 4) {
+      u32 lo = 65535, hi = 0;
+      for (int j = y; j <= y + 4 && j <= h; j++) for (int i = x; i <= x + 4 && i <= w; i++) { u32 a = AL((j == h ? t->clamp ? h-1 : 0 : j)*w + (i == w ? t->clamp ? w-1 : 0 : i)); if (a < lo) lo = a; if (a > hi) hi = a; }
+      *o++ = lo; *o++ = hi;
+    }
+  }
 }
 EXPORT(tex_mip) void tex_mip(u32 dst, u32 src, int w, int h, u32 bytes) {
   int W = w > 1 ? w/2 : 1, H = h > 1 ? h/2 : 1;

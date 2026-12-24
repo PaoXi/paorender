@@ -42,15 +42,16 @@ Like an eye, it spends effort where the picture changes.
 3. **Camera moving:** every pixel changes, so everything is redrawn. `renderer.focus` (experimental, off by default) lights the background more coarsely than moving objects, but showed no speedup in the test scenes.
 4. **CPU cores:** only as many workers wake as needed to finish a frame in `renderer.budget` ms (14; 0 = always all).
 5. **Always:** hidden surfaces are never lit; smooth areas are lit from 4 points per 8x8 or 4x4 block (`renderer.threshold`); antialiasing runs only on outline pixels.
+6. **Cut-outs (`alphaTest`, e.g. leaves):** each texture stores the lowest and highest opacity of every 4x4 texels, so whole blocks are known to be solid or hole without testing pixels, and solid ones hide what is behind them. This cut the CPU time of the `leaves` scene by 28% with the camera moving.
 
 **Automatic resolution:** if frames take longer than `renderer.targetMs` (33, about 30 fps; 0 = off) while the camera moves, fewer pixels are drawn; at rest the picture is always full resolution. This changes the canvas's own `width` and `height`, not its size on the page. Simulated weak PC, 2 threads (`node bench/weak.js`):
 
 | Scene | Fixed resolution | Automatic | Resolution while moving |
 |---|---|---|---|
-| `bottle` | 42 ms | 29 ms | 80% |
-| `glass` | 62 ms | 27 ms | 57% |
-| `gallery` | 68 ms | 29 ms | 47% |
-| `leaves` | 152 ms | 44 ms | 40% (the lowest allowed) |
+| `bottle` | 41 ms | 29 ms | 78% |
+| `glass` | 52 ms | 29 ms | 63% |
+| `gallery` | 59 ms | 28 ms | 48% |
+| `leaves` | 87 ms | 25 ms, slowest 5% of frames over 53 ms | 41% (the lowest allowed is 40%) |
 
 Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
 
@@ -94,7 +95,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).
