@@ -32,7 +32,7 @@ typedef struct { // mirrored by lib/paorender.js
   u32 env, tone; f32 expo; u32 bgenv; f32 bgint, v2w[9], envint;               // 54..68 (hashed)
   View v[2];                                                                   // 69.. (screen, shadow)
   u32 samples[MAXT], covered[MAXT], tilesDrawn[MAXT], blocks[MAXT], overflow, pixels[MAXT]; // 119..
-  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg, shadows;                                                   // 280.. per-pixel signatures, changed shadow depths
+  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg, shadows; f32 before;                                                   // 280.. per-pixel signatures, changed shadow depths
 } Frame;
 typedef struct { // 64 words, all hashed except moving
   f32 mv[12], nm[9];
@@ -1377,10 +1377,11 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
 }
 
 static void asset(const u32 *a);
+__attribute__((import_module("env"), import_name("now"))) double now(void);
 __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
   u32 i;
   if (F.nAssets) { while ((i = __atomic_fetch_add(&F.jobA, 1, __ATOMIC_RELAXED)) < F.nAssets) asset((u32 *)F.assets + i*12); return __atomic_add_fetch(&F.done, 1, __ATOMIC_SEQ_CST) == F.nThreads; }
-  TileCtx *c = ctxs + tid; Bins b[2]; View *v = F.v;
+  TileCtx *c = ctxs + tid; Bins b[2]; View *v = F.v; double t0 = tid ? 0 : now();
   c->samples = c->covered = c->blocks = c->pixels = 0; F.tilesDrawn[tid] = 0;
   while ((i = __atomic_fetch_add(&F.jobV, 1, __ATOMIC_RELAXED)) < v[0].nVJ + v[1].nVJ) { int s = i >= v[0].nVJ; vertex_job(v + s, (Job *)v[s].vjobs + (s ? i - v[0].nVJ : i)); }
   barrier(0);
@@ -1392,7 +1393,8 @@ __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
   while ((i = __atomic_fetch_add(&F.jobT, 1, __ATOMIC_RELAXED)) < v[0].nTJ + v[1].nTJ) { int s = i >= v[0].nTJ; tri_job(v + s, (Job *)v[s].tjobs + (s ? i - v[0].nTJ : i), b + s, h[s]); }
   barrier(1);
   while ((i = __atomic_fetch_add(&F.jobS, 1, __ATOMIC_RELAXED)) < v[1].tx*v[1].ty) shadow_tile(i, c);
-  barrier(2); if (F.sdirtyAny) moved_range(c);
+  barrier(2); if (!tid) F.before = now() - t0;          // ms before the first pixel: geometry and shadow maps, the same at any resolution
+  if (F.sdirtyAny) moved_range(c);
   while ((i = __atomic_fetch_add(&F.jobTile, 1, __ATOMIC_RELAXED)) < v[0].tx*v[0].ty) tile(i, c, tid, h[0]);
   F.samples[tid] = c->samples; F.covered[tid] = c->covered; F.blocks[tid] = c->blocks; F.pixels[tid] = c->pixels;
   return __atomic_add_fetch(&F.done, 1, __ATOMIC_SEQ_CST) == F.nThreads;
