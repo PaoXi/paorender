@@ -100,7 +100,7 @@ Skipping unchanged tiles by hashing their input is known from GPU hardware resea
 - Meshes, `InstancedMesh`, `SkinnedMesh` (animated characters), models from `GLTFLoader`
 - `MeshStandardMaterial`: color, map, normal, roughness, metalness, AO and emissive maps, opacity, alphaTest, flat shading, both sides. `MeshBasicMaterial`, `MeshLambertMaterial`
 - `scene.environment` and `scene.background` from equirectangular images (e.g. `RGBELoader`), solid backgrounds
-- Directional, spot, point, ambient and hemisphere lights; shadows from up to four directional or spot lights (PCFShadowMap). A light that moves only wakes the objects it reaches
+- Directional, spot, point, ambient and hemisphere lights; shadows from up to four of the directional, spot and point lights (PCFShadowMap; maps up to 2048, point lights up to 1024 per face). A light that moves only wakes the objects it reaches
 - 4x antialiasing; tone mapping: Linear, Reinhard, ACES, Neutral
 
 ## three.js versions
@@ -115,12 +115,12 @@ r152 and newer; tested up to r188. three.js changed how it draws light, soft sha
 | r187 | 51.1 | 46.5 | 45.3 | 44.6 | 47.8 | 39.5 | 33.9 | 42.5 |
 | r188 | 51.4 | 46.7 | 45.7 | 45.0 | 47.8 | 39.4 | 34.8 | 42.9 |
 
-Two later scenes with spot lights: stage 42.1 (r152) and 49.0-49.6 (r155 to r188), room 36.5 and 38.5-38.7.
+Three later scenes. Spot lights: stage 42.1 (r152) and 49.0-49.6 (r155 to r188), room 36.5 and 38.5-38.7. Point light shadows: lantern 40.2-40.5 (up to r181) and 44.3-44.4 (r182 to r188).
 
 The newer lighting does more work: r188 costs 6-23% more CPU time than r170 in our scenes. A three.js version newer than r188 is drawn like r188.
 
 ## Not yet
-Custom shaders, shadows from point lights or from more than four lights, spot light textures, morph targets, glass refraction, clearcoat, per-map texture transforms, compressed glTF (Draco, KTX2 need their loaders and are untested), post-processing. Unsupported features log a warning.
+Custom shaders, shadows from more than four lights, spot light textures, morph targets, glass refraction, clearcoat, per-map texture transforms, compressed glTF (Draco, KTX2 need their loaders and are untested), post-processing. Unsupported features log a warning.
 
 ## Pages
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).

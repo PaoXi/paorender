@@ -99,4 +99,14 @@ export const scenes = {
     torch.position.set(-3, 2, 3.8); torch.target.position.set(2, 1, -3); s.scene.add(new THREE.AmbientLight(0xffffff, .2));
     return { ...s, update(t) { const a = Math.sin(t * 1.5) * .5; lamp.position.set(Math.sin(a) * 1.5, 4.8 - Math.cos(a), 0); lamp.target.position.set(Math.sin(a) * 4, 0, -.4); s.camera.position.set(3.5, 2.6, 3.6); s.camera.lookAt(-.5, 1.6, -1); } };
   } },
+  lantern: { label: 'Lantern: a point light among pillars, and a lamp', make() {
+    const s = base(0x020306), g = s.shapes(), objs = []; s.floor(26, 7); const w = std({ color: 0x9aa0ad, roughness: .85 }); s.mesh(new THREE.BoxGeometry(18, 7, .3), w, 0, 3.5, -7); s.mesh(new THREE.BoxGeometry(.3, 7, 14), w, -9, 3.5, 0);
+    for (let i = 0; i < 8; i++) s.mesh(new THREE.CylinderGeometry(.3, .35, 5, 24), std({ color: 0xc9a27a, roughness: .7 }), Math.cos(i * .785 + .3) * 4.6, 2.5, Math.sin(i * .785 + .3) * 4.6);
+    for (let i = 0; i < 6; i++) objs.push(s.mesh(g[i % 5], std({ color: new THREE.Color().setHSL(i / 6, .5, .6), roughness: .4 }), Math.cos(i * 1.047) * 2.6, .9, Math.sin(i * 1.047) * 2.6));
+    const grid = new THREE.DataTexture(new Uint8Array(64 * 64 * 4).map((_, i) => (i & 3) < 3 ? 120 : ((i >> 2) & 15) < 4 || (i >> 8) % 16 < 4 ? 255 : 0), 64, 64); grid.colorSpace = THREE.SRGBColorSpace; grid.magFilter = THREE.LinearFilter; grid.minFilter = THREE.LinearMipmapLinearFilter; grid.generateMipmaps = grid.needsUpdate = true;
+    const cage = s.mesh(new THREE.BoxGeometry(1.3, 1.3, 1.3), std({ map: grid, alphaTest: .5, side: THREE.DoubleSide }), 0, 3, 0);
+    const a = new THREE.PointLight(0xffc98a, 60), b = new THREE.PointLight(0x86b4ff, 40, 16); b.shadow.mapSize.set(1024, 1024); b.position.set(6, 5, 5);
+    for (const l of [a, b]) { l.castShadow = true; l.shadow.camera.near = .2; l.shadow.bias = -.002; l.shadow.normalBias = .03; s.scene.add(l); } s.scene.add(new THREE.AmbientLight(0xffffff, .12));
+    return { ...s, update(t) { objs.forEach((o, i) => { if (i % 2) o.rotation.y = t + i; }); cage.rotation.y = t * .5; a.position.set(.1, 3 + Math.sin(t) * .1, 0); s.camera.position.set(Math.sin(t * .15) * 5 + 3, 5.5, 11); s.camera.lookAt(-.5, 1.4, 0); } };
+  } },
 };
