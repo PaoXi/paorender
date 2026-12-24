@@ -8,7 +8,7 @@ label{display:flex;gap:6px;align-items:center}.v{position:relative}canvas{width:
 #s{display:flex;flex-wrap:wrap;gap:8px 32px;margin:14px 0}#s b{display:block;font-size:22px;font-variant-numeric:tabular-nums}#s span{color:#a3adba}
 </style><main><h1>PaoRender: 3D drawn by the CPU</h1><p>A normal three.js scene, rendered without WebGL or WebGPU. <a href=viewer.html style="color:#7ab0ff">Open your own model</a>, or see an <a href=app.html style="color:#7ab0ff">ordinary three.js app</a> using it</p>
 <div class=bar><label>Scene <select id=scene></select></label><label><input type=checkbox id=adaptive checked>Adaptive shading</label><label><input type=checkbox id=reuse checked>Skip what hasn't changed</label><label><input type=checkbox id=eye>Show attention</label><label><input type=checkbox id=debug>Show lighting detail</label><label><input type=checkbox id=auto>Automatic resolution</label><label><input type=checkbox id=orbit checked>Move camera</label><label><input type=checkbox id=pause>Pause</label></div>
-<div class=v><canvas id=c></canvas><canvas id=o hidden></canvas></div><div id=s></div><p id=ek hidden>Clear: drawn this frame in full quality. Tinted blue: drawn as moving background. Dark: unchanged, no work done.</p><p id=k hidden>Blue: lit from 4 points per 8×8 pixels. Yellow: 4 points per 4×4. Red: every pixel.</p></main>
+<div class=v><canvas id=c></canvas><canvas id=o hidden></canvas></div><div id=s></div><p id=ek hidden>Clear: pixels drawn this frame. Dark: unchanged, no work done.</p><p id=k hidden>Blue: lit from 4 points per 8×8 pixels. Yellow: 4 points per 4×4. Red: every pixel.</p></main>
 <script type=module>
 import { PaoRenderer } from '/lib/paorender.js'; import { scenes } from './scenes.js';
 const $ = i => document.getElementById(i); for (const k in scenes) $('scene').add(new Option(scenes[k].label, k)); 
@@ -17,15 +17,15 @@ try {
   const made = {}; let still = null, sc, t = 5, last = performance.now(), ms = 0, shown = 0;
   const pick = async () => { still = null; sc = made[$('scene').value] ??= await scenes[$('scene').value].make(); r.toneMapping = sc.toneMapping ?? 0; }; r.toneMapping = 0; $('scene').onchange = pick; await pick();
   const overlay = () => {
-    const { map, tilesX, width, height } = r.attention(), w = width / 8, h = height / 8, o = $('o'), g = o.getContext('2d'); if (o.width !== w) { o.width = w; o.height = h; }
-    const im = g.createImageData(w, h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = map[((y >> 3) * tilesX + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)]; im.data.set(v === 2 ? [0, 0, 0, 0] : v ? [40, 90, 220, 90] : [4, 6, 10, 190], (y * w + x) * 4); }
+    const { bits, tilesX, width: w, height: h } = r.attention(), o = $('o'), g = o.getContext('2d'); if (o.width !== w) { o.width = w; o.height = h; }
+    const im = g.createImageData(w, h), px = new Uint32Array(im.data.buffer); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (!(bits[((y >> 6) * tilesX + (x >> 6)) * 512 + (y & 63) * 8 + (x >> 3 & 7)] >> (x & 7) & 1)) px[y * w + x] = 0xd00a0604;
     g.putImageData(im, 0, 0);
   };
   const frame = async now => {
     if (!$('pause').checked) t += Math.min(.1, (now - last) / 1000); last = now; sc.update(t); if (!$('orbit').checked) { still ??= sc.camera.clone(); } else still = null; const cam = still ?? sc.camera;
     r.adaptive = $('adaptive').checked; r.reuse = $('reuse').checked; r.debug = $('debug').checked; r.targetMs = $('auto').checked ? 15 : 0; $('k').hidden = !r.debug;
     await r.render(sc.scene, cam); const i = r.info; $('o').hidden = $('ek').hidden = !$('eye').checked; if ($('eye').checked) overlay(); ms = ms ? ms * .9 + i.total * .1 : i.total;
-    if (now - shown > 250) { shown = now; $('s').innerHTML = [[ms.toFixed(1) + ' ms', 'per frame'], [i.triangles.toLocaleString('en'), 'triangles in view'], [i.covered ? Math.round(i.samples / i.covered * 100) + '%' : '0%', 'lighting work in redrawn areas'], [(i.blocksDrawn / i.blocks * 100).toFixed(1) + '%', i.asleep ? 'of screen redrawn (resting)' : 'of screen redrawn'], [Math.round((i.scale ?? r.cur) * 100) + '%', 'resolution'], [r.threads, 'CPU threads']].map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`).join(''); }
+    if (now - shown > 250) { shown = now; $('s').innerHTML = [[ms.toFixed(1) + ' ms', 'per frame'], [i.triangles.toLocaleString('en'), 'triangles in view'], [i.covered ? Math.round(i.samples / i.covered * 100) + '%' : '0%', 'lighting work in redrawn areas'], [(i.pixelsDrawn / i.blocks / .64).toFixed(1) + '%', i.asleep ? 'of screen redrawn (resting)' : 'of screen redrawn'], [Math.round((i.scale ?? r.cur) * 100) + '%', 'resolution'], [i.asleep ? 0 : `${i.workers} of ${r.threads}`, 'CPU threads awake']].map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`).join(''); }
     requestAnimationFrame(frame);
   }; requestAnimationFrame(frame);
 } catch (e) { $('s').textContent = 'Could not start: ' + e.message; }

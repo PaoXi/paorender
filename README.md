@@ -33,11 +33,37 @@ Differences to know about: shadows are on by default, `render()` returns a promi
 Like an eye, it spends effort where the picture changes.
 
 1. **Nothing changed:** the frame is skipped entirely.
-2. **Something moved, camera still:** only the 8x8 pixel blocks that see the change are redrawn, including blocks where a moving shadow falls. This is lossless: `node bench/exact.js` checks it bit for bit against full redraws.
+2. **Something moved, camera still:** three filters, each on what the one before let through.
+   - 8x8 blocks that no moved triangle touches, and that no changed shadow falls on, are skipped.
+   - In the rest, hidden surfaces are removed first. Only pixels that now see a different triangle are lit, so motion behind a wall is never lit.
+   - A changed shadow map wakes a pixel only if the depths that changed there include the pixel's own. A shadow that stays a shadow wakes nothing.
+
+   Triangles of things that did not move are kept too. The result matches full redraws bit for bit in `node bench/exact.js` (9 scenes, 80 frames each). Changes are found by comparing 32 and 64 bit hashes, so a missed change is possible in theory, but very unlikely.
 3. **Camera moving:** every pixel changes, so everything is redrawn. `renderer.focus` (experimental, off by default) lights the background more coarsely than moving objects, but showed no speedup in the test scenes.
-4. **Always:** hidden surfaces are never lit; smooth areas are lit from 4 points per 8x8 or 4x4 block (`renderer.threshold`); antialiasing runs only on outline pixels.
+4. **CPU cores:** only as many workers wake as needed to finish a frame in `renderer.budget` ms (14; 0 = always all).
+5. **Always:** hidden surfaces are never lit; smooth areas are lit from 4 points per 8x8 or 4x4 block (`renderer.threshold`); antialiasing runs only on outline pixels.
 
 `renderer.targetMs = 20` also lowers the resolution while the camera moves if frames take longer than that, and returns to full resolution at rest. Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
+
+How much is redrawn, 1280x720, still camera (`node bench/attention.js`):
+
+| Scene | Really changes | Before | Now |
+|---|---|---|---|
+| `product`: one object turning, 9 lights | 3.3% | 6.2% | 5.0% |
+| `hidden`: 20 objects turning behind a wall, one in front | 1.7% | 11.3% | 4.6% |
+| `fox`: 5 animated characters | 4.1% | 10.2% | 8.7% |
+| `bottle`: 2 turning models | 7.8% | 13.0% | 11.9% |
+| `glass`: 14 turning objects, most see-through | 7.3% | 19.3% | 17.8% |
+| `simple`: 12 turning objects | 5.8% | 21.4% | 18.8% |
+| `dense`: 300 turning objects | 26.7% | 60.2% | 56.2% |
+| `gallery`: 40 turning objects, 8 moving lights | 46.9% | 71.1% | 70.4% |
+
+"Before" is the first version, which redrew every 8x8 block touched by a change.
+
+What is left over the minimum is mostly surfaces that turn but look the same, such as a spinning ball: that can only be known after lighting them.
+
+## Related work
+Skipping unchanged tiles by hashing their input is known from GPU hardware research: [Rendering Elimination](https://arxiv.org/abs/1807.09449) (Anglada et al., 2018). [@tinypoly/cpu-renderer](https://github.com/tinypoly/cpu-renderer) also renders three.js scenes on the CPU, progressively. We found no other three.js renderer that combines a WebAssembly SIMD rasteriser with redrawing only changed pixels, but the search was not exhaustive.
 
 ## Supported
 - Meshes, `InstancedMesh`, `SkinnedMesh` (animated characters), models from `GLTFLoader`
@@ -53,7 +79,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/auto.js` automatic resolution, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build, `node bench/auto.js` automatic resolution, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).

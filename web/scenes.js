@@ -40,6 +40,12 @@ export const scenes = {
     const x = scenes.gallery.make(), knot = x.mesh(new THREE.TorusKnotGeometry(.9, .3, 200, 32), std({ color: 0xffb84d, metalness: 1, roughness: .3 }), 0, 3.4, 3); x.update(1);
     return { ...x, update(t) { knot.rotation.set(t, t * 1.3, 0); } };
   } },
+  hidden: { label: 'Hidden motion: 20 spinning objects behind a wall', make() {
+    const s = base(0xcad3dd), g = s.shapes(), objs = []; s.floor(24, 6); s.mesh(new THREE.BoxGeometry(9, 4, .3), std({ color: 0xc9b79c, roughness: .8 }), 0, 2, 2).castShadow = false;
+    for (let i = 0; i < 20; i++) objs.push(s.mesh(g[i % 5], std({ color: new THREE.Color().setHSL(i / 20, .6, .5), roughness: .5 }), (i % 5 - 2) * 1.5, 1, -((i / 5 | 0)) * 1.4));
+    const ball = s.mesh(g[0], std({ color: 0xd2552f, roughness: .4 }), 2.5, 1, 4); s.sun(0xffffff, 2.5, 8); s.scene.add(new THREE.AmbientLight(0xffffff, .9));
+    return { ...s, update(t) { objs.forEach((o, i) => { o.rotation.set(t + i, t * 1.4, 0); }); ball.rotation.y = t; s.camera.position.set(0, 2, 11); s.camera.lookAt(0, 1.4, 0); } };
+  } },
   glass: { label: 'Glass: 14 see-through objects, moving camera', make() {
     const s = base(0xdfe6ee), g = s.shapes(), objs = []; s.floor(24, 6);
     for (let i = 0; i < 14; i++) objs.push(s.mesh(g[i % 5], std({ color: new THREE.Color().setHSL(i / 14, .7, .5), roughness: .25, transparent: i % 3 !== 0, opacity: .45, side: i % 2 ? THREE.DoubleSide : THREE.FrontSide }), (i % 5 - 2) * 2.2, 1, ((i / 5 | 0) - 1) * 2.4));
