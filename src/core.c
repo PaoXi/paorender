@@ -8,6 +8,7 @@ typedef uint32_t u32; typedef uint64_t u64; typedef float f32; typedef v128_t v4
 #define AT(x, y) (((y) + 1)*ST + (x) + 4)
 #define TJOB 256
 #define MAXT 32
+#define MAXS 4                                          // lights with shadows
 #define LISTN 131072
 #define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
 #define INL static inline __attribute__((always_inline))
@@ -26,12 +27,12 @@ typedef struct { u32 W, H, stride, rows, tx, ty, nV, nVJ, nTJ; f32 p00, p11, p02
 typedef struct { // mirrored by lib/paorender.js
   u32 seq, jobV, jobT, jobS, jobTile, bar[3], done, refined, lowqLeft;         // 0..10
   u32 nThreads, reuse, still, quota, debug, sdirtyAny;                         // 11..16
-  u32 adaptive, aa, bg; f32 thr, amb[3]; u32 nLights; int sl; u32 ssize; f32 srad, sint, snb, sM[12]; // 17..41 (hashed)
+  u32 adaptive, aa, bg; f32 thr, amb[3]; u32 nLights, nS, ssize, unused[15]; // 17..41 (hashed)
   f32 relax; u32 lights, smap, smin, smax, sdirty, bhash, bbb, lowq, touched, color, tslot;           // 42..53
   u32 env, tone; f32 expo; u32 bgenv; f32 bgint, v2w[9], envint;               // 54..68 (hashed)
   View v[2];                                                                   // 69.. (screen, shadow)
   u32 samples[MAXT], covered[MAXT], tilesDrawn[MAXT], blocks[MAXT], overflow, pixels[MAXT]; // 119..
-  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg;                                                   // 280.. per-pixel signatures, changed shadow depths
+  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg, shadows;                                                   // 280.. per-pixel signatures, changed shadow depths
 } Frame;
 typedef struct { // 64 words, all hashed except moving
   f32 mv[12], nm[9];
@@ -41,7 +42,12 @@ typedef struct { // 64 words, all hashed except moving
   f32 uvx[4], opacity; u32 lmask, dw, moving;       // 40..47
   u32 ntex, rtex, mtex, aotex, etex; f32 nsx, nsy, aoint; u32 unlit, nospec, version, detail, facet; f32 atest; u32 pad[2];  // 48..63
 } Draw;
-typedef struct { u32 type; f32 p[3], c[3], cut; } Light;
+typedef struct { u32 type; f32 p[3], c[3], cut, dir[3], outer, inner, decay; u32 shadow, pad; } Light;   // type 0 sun, 1 point, 2 sky, 3 spot; shadow: 1 + index
+typedef struct {                                       // one light's square of the shadow map
+  f32 M[16], rad, strength, nb; u32 size, persp;        // view space -> texels, 2 - depth, w; everything that changes the picture
+  u32 ox, oy, map, mn, mx, dirty, lo, hi, pad[3];       // where the square is, and the pointers to its corner
+} Shadow;
+#define SHADOWS ((const Shadow *)F.shadows)
 typedef struct { f32 sx, sy, iw, w, vx, vy, vz, u, nx, ny, nz, v; } Vert;
 typedef struct {
   u32 v[3], draw;
@@ -65,13 +71,13 @@ typedef struct {
   _Alignas(16) u32 id[ST*66]; _Alignas(16) f32 iw[ST*66]; _Alignas(16) f32 iwSave[ST*66];
   _Alignas(16) u32 ids[TILE*TILE][4]; _Alignas(16) f32 iws[TILE*TILE][4];
   _Alignas(16) u32 src[TILE*TILE], dst[TILE*TILE];
-  v4 eacc[TILE*TILE], bb[64][2], eb[64][2]; u64 want[64], out[64], full, sd, se; int opaque; unsigned short epos[TILE*TILE];
+  v4 eacc[TILE*TILE], bb[64][MAXS*2], eb[64][MAXS*2]; u64 want[64], out[64], full, sd, se; int opaque; unsigned short epos[TILE*TILE];
   u64 em[64], sf[64]; f32 hiz[64], hizSave[64], thr;
   u32 samples, covered, blocks, pixels, lastid, lastg; int ox, oy, curb, shadow;
   u32 list[LISTN], order[LISTN/16];
 } TileCtx;
 typedef struct { u32 box; f32 z0, z1; } Look;          // a box of the shadow map (8 texel units) and the depths compared there
-typedef struct { Look px, edge; u32 mode, pad; u64 th; } Block;   // what an 8x8 block remembers: where it looks in the shadow map, how it was shaded, its glass
+typedef struct { Look px[MAXS], edge[MAXS]; u32 mode, pad; u64 th; } Block;   // what an 8x8 block remembers: where it looks in the shadow map, how it was shaded, its glass
 static _Alignas(16) TileCtx ctxs[MAXT];
 INL f32 fmn(f32 a, f32 b) { return a < b ? a : b; }
 INL f32 fmx(f32 a, f32 b) { return a > b ? a : b; }
@@ -96,14 +102,19 @@ INL void project(const View *w, Vert *o) {
   o->sx = ((w->p00 * o->vx + w->p02 * o->vz) * iw * .5f + .5f) * w->W;
   o->sy = (.5f - (w->p11 * o->vy + w->p12 * o->vz) * iw * .5f) * w->H;
 }
+INL void shadow_project(const Draw *d, Vert *o) {
+  if (o->w < d->nm[4]) { o->iw = 0; return; }
+  f32 q = 1.f/o->w; o->sx = o->vx*q + d->nm[5]; o->sy = o->vy*q + d->nm[6]; o->iw = o->vz*q;
+}
 static void vertex_job(const View *w, const Job *j) {
   const Draw *d = (Draw *)w->draws + j->draw; Vert *o = (Vert *)w->verts + d->vbase + j->first;
   const f32 *p = (f32 *)d->pos + j->first * 3, *n = (f32 *)d->nrm + j->first * 3, *t = d->uv ? (f32 *)d->uv + j->first * 2 : 0;
   const f32 *m = d->mv, *k = d->nm;
-  if (w->shadow) {                                      // mv maps straight to (texel x, texel y, 2 - depth)
+  if (w->shadow) {                                      // mv maps straight to (texel x, texel y, 2 - depth), k[0..3] to w; k[4] near plane of a spot light, k[5..7] its square
     for (u32 i = 0; i < j->count; i++, o++, p += 3) {
-      o->sx = m[0]*p[0] + m[3]*p[1] + m[6]*p[2] + m[9]; o->sy = m[1]*p[0] + m[4]*p[1] + m[7]*p[2] + m[10];
-      o->iw = m[2]*p[0] + m[5]*p[1] + m[8]*p[2] + m[11];
+      f32 x = m[0]*p[0] + m[3]*p[1] + m[6]*p[2] + m[9], y = m[1]*p[0] + m[4]*p[1] + m[7]*p[2] + m[10], z = m[2]*p[0] + m[5]*p[1] + m[8]*p[2] + m[11];
+      if (k[4] > 0) { o->vx = x; o->vy = y; o->vz = z; o->w = k[0]*p[0] + k[1]*p[1] + k[2]*p[2] + k[3]; shadow_project(d, o); }
+      else { o->sx = x + k[5]; o->sy = y + k[6]; o->iw = z; o->w = 1; }
       if (t) { o->u = t[0]*d->uvx[0] + d->uvx[2]; o->v = t[1]*d->uvx[1] + d->uvx[3]; t += 2; }
     }
     return;
@@ -154,8 +165,9 @@ static int emit(const View *w, Tri *t, u32 a, u32 b, u32 c, const Draw *d, u32 d
   if (area < 0) { const Vert *q = p1; p1 = p2; p2 = q; u32 z = b; b = c; c = z; area = -area; }
   f32 lx = fmn(p0->sx, fmn(p1->sx, p2->sx)), hx = fmx(p0->sx, fmx(p1->sx, p2->sx));
   f32 ly = fmn(p0->sy, fmn(p1->sy, p2->sy)), hy = fmx(p0->sy, fmx(p1->sy, p2->sy));
-  if (hx < 0 || hy < 0 || lx >= w->W || ly >= w->H) return 0;
-  lx = fmx(lx, 0); ly = fmx(ly, 0); hx = fmn(hx, w->W); hy = fmn(hy, w->H);
+  f32 X0 = 0, Y0 = 0, X1 = w->W, Y1 = w->H; if (w->shadow) { X0 = d->nm[5]; Y0 = d->nm[6]; X1 = X0 + d->nm[7]; Y1 = Y0 + d->nm[7]; }
+  if (hx < X0 || hy < Y0 || lx >= X1 || ly >= Y1) return 0;
+  lx = fmx(lx, X0); ly = fmx(ly, Y0); hx = fmn(hx, X1); hy = fmn(hy, Y1);
   int x0 = (int)__builtin_ceilf(lx - .5f), x1 = (int)__builtin_floorf(hx - .5f), y0 = (int)__builtin_ceilf(ly - .5f), y1 = (int)__builtin_floorf(hy - .5f);
   int aa = F.aa && !w->shadow;
   if (!aa && (x0 > x1 || y0 > y1)) return 0;
@@ -179,10 +191,10 @@ static int emit(const View *w, Tri *t, u32 a, u32 b, u32 c, const Draw *d, u32 d
   t->h = (u32)(mix(h, id) >> 16);
   bin_tri(w, bins, t, id); return 1;
 }
-static void lerpv(const View *w, Vert *o, const Vert *a, const Vert *b) {
-  f32 t = (w->near - a->w) / (b->w - a->w);
+static void lerpv(const View *w, const Draw *d, Vert *o, const Vert *a, const Vert *b) {
+  f32 near = w->shadow ? d->nm[4] : w->near, t = (near - a->w) / (b->w - a->w);
 #define L(f) o->f = a->f + t*(b->f - a->f)
-  L(vx); L(vy); L(u); L(v); L(nx); L(ny); L(nz);
+  L(vx); L(vy); L(u); L(v); if (w->shadow) { L(vz); o->w = near*1.000001f; shadow_project(d, o); return; } L(nx); L(ny); L(nz);
 #undef L
   o->vz = -w->near * 1.000001f; project(w, o);
 }
@@ -191,7 +203,7 @@ static void tri_job(const View *w, const Job *j, Bins *bins, u64 h) {
   const u32 *ix = (u32 *)d->idx + j->first*3, *g = (u32 *)d->group + j->first;
   u32 slot = j->slot, xv = w->nV + slot; Tri *T = (Tri *)w->tris;
   h = hashw(hashw(h, (u32 *)d, 47), &d->ntex, 16);
-  if (!w->shadow) for (u32 i = 0; i < F.nLights; i++) if (i >= 31 || d->lmask >> i & 1) h = hashw(h, (u32 *)((Light *)F.lights + i), 8);
+  if (!w->shadow) for (u32 i = 0; i < F.nLights; i++) if (i >= 31 || d->lmask >> i & 1) { const Light *l = (Light *)F.lights + i; h = hashw(h, (u32 *)l, 16); if (l->shadow && d->recv) h = hashw(h, (u32 *)(SHADOWS + l->shadow - 1), 21); }
   // Same object, camera, lights and place as when these slots were filled? Then the triangles are still there; only list them.
   Kept *K = (Kept *)F.tkey[w->shadow] + slot/TJOB; u64 key = mix(mix(mix(mix(h, (u64)j->first << 32 | j->count), (u64)j->draw << 32 | slot), (u64)w->nV << 32 | w->W), (u64)w->H << 32 | F.aa) | 2;
   if (F.reuse && K->key == key) { for (u32 i = 0; i < K->n; i++) bin_tri(w, bins, T + slot + i, slot + i); return; }
@@ -200,14 +212,14 @@ static void tri_job(const View *w, const Job *j, Bins *bins, u64 h) {
   for (u32 i = 0; i < j->count; i++, ix += 3) {
     u32 v[3] = { ix[0] + d->vbase, ix[1] + d->vbase, ix[2] + d->vbase };
     int in = (V[v[0]].iw > 0) + (V[v[1]].iw > 0) + (V[v[2]].iw > 0);
-    if (!in || (w->shadow && in < 3)) continue;
+    if (!in || (w->shadow && in < 3 && !(d->nm[4] > 0))) continue;
     u32 gr = d->groupBase + g[i];
     if (in == 3) { slot += emit(w, T + slot, v[0], v[1], v[2], d, j->draw, gr, slot, bins, h); continue; }
     u32 poly[4]; int n = 0;                             // near-plane clip
     for (int e = 0; e < 3; e++) {
       u32 a = v[e], b = v[(e+1) % 3]; int ia = V[a].iw > 0, ib = V[b].iw > 0;
       if (ia) poly[n++] = a;
-      if (ia != ib) { lerpv(w, (Vert *)V + xv, ia ? V+b : V+a, ia ? V+a : V+b); poly[n++] = xv++; }
+      if (ia != ib) { lerpv(w, d, (Vert *)V + xv, ia ? V+b : V+a, ia ? V+a : V+b); poly[n++] = xv++; }
     }
     for (int k = 2; k < n; k++) slot += emit(w, T + slot, poly[0], poly[k-1], poly[k], d, j->draw, gr, slot, bins, h);
   }
@@ -328,45 +340,45 @@ static void shadow_tile(u32 ti, TileCtx *c) {
   }
 }
 // -1 mixed, 0 dark, 1 lit: is every receiver depth in [dmin,dmax] on the same side of the map over this texel box?
-INL int shadow_box(f32 x0, f32 y0, f32 x1, f32 y1, f32 dmin, f32 dmax) {
-  int m = F.ssize - 1, sb = F.ssize >> 3, a = CLAMP((int)x0, 0, m) >> 3, b = CLAMP((int)x1, 0, m) >> 3, e = CLAMP((int)y0, 0, m) >> 3, g = CLAMP((int)y1, 0, m) >> 3;
+INL int shadow_box(const Shadow *s, f32 x0, f32 y0, f32 x1, f32 y1, f32 dmin, f32 dmax) {
+  int m = s->size - 1, sb = F.ssize >> 3, a = CLAMP((int)x0, 0, m) >> 3, b = CLAMP((int)x1, 0, m) >> 3, e = CLAMP((int)y0, 0, m) >> 3, g = CLAMP((int)y1, 0, m) >> 3;
   if ((b-a+1)*(g-e+1) > 64) return -1;
   int lit = 1, dark = 1;
-  for (int y = e; y <= g; y++) for (int x = a; x <= b; x++) { lit &= ((f32 *)F.smax)[y*sb + x] <= dmin; dark &= ((f32 *)F.smin)[y*sb + x] > dmax; if (!lit && !dark) return -1; }
+  for (int y = e; y <= g; y++) for (int x = a; x <= b; x++) { lit &= ((f32 *)s->mx)[y*sb + x] <= dmin; dark &= ((f32 *)s->mn)[y*sb + x] > dmax; if (!lit && !dark) return -1; }
   return lit;
 }
 static const signed char T17[17][2] = {{-2,-2},{0,-2},{2,-2},{-1,-1},{0,-1},{1,-1},{-2,0},{-1,0},{0,0},{1,0},{2,0},{-1,1},{0,1},{1,1},{-2,2},{0,2},{2,2}};
-static f32 pcf(f32 x, f32 y, f32 d) {                   // three.js PCFShadowMap, 17 taps
-  f32 r = F.srad; int q = shadow_box(x - r, y - r, x + r, y + r, d, d), n = 0, m = F.ssize - 1; if (q >= 0) return q;
+static f32 pcf(const Shadow *s, f32 x, f32 y, f32 d) {                   // three.js PCFShadowMap, 17 taps
+  f32 r = s->rad; int q = shadow_box(s, x - r, y - r, x + r, y + r, d, d), n = 0, m = s->size - 1; if (q >= 0) return q;
   for (int i = 0; i < 17; i++) {
     int X = (int)(x + T17[i][0]*.5f*r), Y = (int)(y + T17[i][1]*.5f*r); X = CLAMP(X, 0, m); Y = CLAMP(Y, 0, m);
-    n += ((f32 *)F.smap)[Y*F.ssize + X] <= d;
+    n += ((f32 *)s->map)[Y*F.ssize + X] <= d;
   }
   return n / 17.f;
 }
 // Since r182: five bilinear samples on a disk, turned per pixel by a fixed noise pattern
-static f32 pcf5(f32 x, f32 y, f32 d, f32 fx, f32 fy) {
+static f32 pcf5(const Shadow *s, f32 x, f32 y, f32 d, f32 fx, f32 fy) {
   static const f32 G[5][2] = { {.31622777f, 0}, {-.40387357f, .36998127f}, {.06181932f, -.70439930f}, {.50905647f, .66397403f}, {-.93418124f, -.16524351f} };
-  f32 r = F.srad; int q = shadow_box(x - r - 1, y - r - 1, x + r + 1, y + r + 1, d, d), m = F.ssize - 1; if (q >= 0) return q;
+  f32 r = s->rad; int q = shadow_box(s, x - r - 1, y - r - 1, x + r + 1, y + r + 1, d, d), m = s->size - 1; if (q >= 0) return q;
   fx = __builtin_floorf(fx) + .5f; fy = F.v[0].H - (__builtin_floorf(fy) + .5f);
   f32 n = fx*.06711056f + fy*.00583715f; n = 52.9829189f*(n - __builtin_floorf(n)); n -= __builtin_floorf(n);
   f32 a = (n - .5f)*6.28318531f, b = a*a, sn = -a*(1 - b*(1.f/6 - b*(1.f/120 - b*(1.f/5040 - b*(1.f/362880 - b*(1.f/39916800 - b/6227020800.f)))))), cs = -(1 - b*(.5f - b*(1.f/24 - b*(1.f/720 - b*(1.f/40320 - b*(1.f/3628800 - b*(1.f/479001600 - b/87178291200.f)))))));
   f32 sum = 0;
   for (int i = 0; i < 5; i++) {
     f32 u = x + (G[i][0]*cs - G[i][1]*sn)*r - .5f, v = y - (G[i][0]*sn + G[i][1]*cs)*r - .5f, iu = __builtin_floorf(u), iv = __builtin_floorf(v); u -= iu; v -= iv;
-    int X = CLAMP((int)iu, 0, m), Y = CLAMP((int)iv, 0, m), X1 = CLAMP((int)iu + 1, 0, m), Y1 = CLAMP((int)iv + 1, 0, m); const f32 *p = (f32 *)F.smap + Y*F.ssize, *q = (f32 *)F.smap + Y1*F.ssize;
+    int X = CLAMP((int)iu, 0, m), Y = CLAMP((int)iv, 0, m), X1 = CLAMP((int)iu + 1, 0, m), Y1 = CLAMP((int)iv + 1, 0, m); const f32 *p = (f32 *)s->map + Y*F.ssize, *q = (f32 *)s->map + Y1*F.ssize;
     sum += (1 - v)*((p[X] <= d)*(1 - u) + (p[X1] <= d)*u) + v*((q[X] <= d)*(1 - u) + (q[X1] <= d)*u);
   }
   return sum*.2f;
 }
-INL int shadow_moved(f32 x0, f32 y0, f32 x1, f32 y1, f32 z0, f32 z1) {   // did any texel of this box cross a depth in [z0,z1]?
-  int m = F.ssize - 1, sb = F.ssize >> 3; if (x1 < 0 || y1 < 0 || x0 > m + 1 || y0 > m + 1) return 0;
+INL int shadow_moved(const Shadow *s, f32 x0, f32 y0, f32 x1, f32 y1, f32 z0, f32 z1) {   // did any texel of this box cross a depth in [z0,z1]?
+  int m = s->size - 1, sb = F.ssize >> 3; if (x1 < 0 || y1 < 0 || x0 > m + 1 || y0 > m + 1) return 0;
   int a = CLAMP((int)x0, 0, m) >> 3, b = CLAMP((int)x1, 0, m) >> 3, e = CLAMP((int)y0, 0, m) >> 3, g = CLAMP((int)y1, 0, m) >> 3;
-  for (int y = e; y <= g; y++) for (int x = a; x <= b; x++) { int i = y*sb + x; if (((unsigned char *)F.sdirty)[i] && z1 >= ((f32 *)F.slo)[i] && z0 < ((f32 *)F.shi)[i]) return 1; }
+  for (int y = e; y <= g; y++) for (int x = a; x <= b; x++) { int i = y*sb + x; if (((unsigned char *)s->dirty)[i] && z1 >= ((f32 *)s->lo)[i] && z0 < ((f32 *)s->hi)[i]) return 1; }
   return 0;
 }
 // ---------- shading ----------
-typedef struct { v4 d[3], s[3], n[3], b[4], rough, seat[3]; int smix; } Lit;   // diffuse light (x albedo), specular+emissive
+typedef struct { v4 d[3], s[3], n[3], b[4], rough, seat[MAXS][3]; int smix, cone; } Lit;   // diffuse light (x albedo), specular+emissive
 INL v4 dot3(const v4 *a, const v4 *b) { return add(add(mul(a[0], b[0]), mul(a[1], b[1])), mul(a[2], b[2])); }
 INL void norm3(v4 *a) { v4 l = dvd(S(1), sqr(vmax(dot3(a, a), S(1e-30f)))); for (int i = 0; i < 3; i++) a[i] = mul(a[i], l); }
 INL v4 sat(v4 x) { return vmin(vmax(x, S(0)), S(1)); }
@@ -401,8 +413,9 @@ INL v4 texlod(const Tex *t, f32 u, f32 v, f32 lod) {
 }
 static void cut_setup(Cut *q, int shadow, const Tri *t) {
   const View *w = &F.v[shadow]; const Draw *d = (Draw *)w->draws + t->draw; const Tex *tx = (Tex *)d->tex; const Vert *V = (Vert *)w->verts, *a = V + t->v[0], *b = V + t->v[1], *e = V + t->v[2];
-  f32 k1 = shadow ? 1.f/b->iw : 1, k2 = shadow ? 1.f/e->iw : 1, e1u = (b->u - a->u)*k1, e1v = (b->v - a->v)*k1, e2u = (e->u - a->u)*k2, e2v = (e->v - a->v)*k2;
-  q->t = t; q->x = tx; q->x0 = t->x0; q->y0 = t->y0; q->w0 = shadow ? 1 : t->iw0; q->wA = shadow ? 0 : t->iwA; q->wB = shadow ? 0 : t->iwB;
+  f32 wa = 1, k1 = 1, k2 = 1, g1 = 0, g2 = 0; if (shadow) { f32 wb = 1.f/b->w, we = 1.f/e->w; wa = 1.f/a->w; k1 = wb/b->iw; k2 = we/e->iw; g1 = (wb - wa)/b->iw; g2 = (we - wa)/e->iw; }   // the shadow map's iw is a depth, not 1/w
+  f32 e1u = (b->u - a->u)*k1, e1v = (b->v - a->v)*k1, e2u = (e->u - a->u)*k2, e2v = (e->v - a->v)*k2;
+  q->t = t; q->x = tx; q->x0 = t->x0; q->y0 = t->y0; q->w0 = shadow ? wa : t->iw0; q->wA = shadow ? t->q1A*g1 + t->q2A*g2 : t->iwA; q->wB = shadow ? t->q1B*g1 + t->q2B*g2 : t->iwB;
   q->u0 = a->u*q->w0; q->uA = a->u*q->wA + t->q1A*e1u + t->q2A*e2u; q->uB = a->u*q->wB + t->q1B*e1u + t->q2B*e2u;
   q->v0 = a->v*q->w0; q->vA = a->v*q->wA + t->q1A*e1v + t->q2A*e2v; q->vB = a->v*q->wB + t->q1B*e1v + t->q2B*e2v;
   // mip level from texel area / pixel area of the triangle
@@ -596,13 +609,26 @@ INL void dfg4(v4 rough, v4 cosv, v4 *x, v4 *y) {        // reflectance table, se
 INL v4 bounce(v4 a, v4 c) {                             // occlusion with light bouncing off a surface of colour c
   v4 p = sub(mul(c, S(2.0404f)), S(.3324f)), q = sub(S(.6417f), mul(c, S(4.7951f))), t = add(mul(c, S(2.7552f)), S(.6903f)); return vmax(a, mul(add(mul(add(mul(a, p), q), a), t), a));
 }
-INL void shadow_at(const v4 *P, const v4 *Nv, v4 sg, v4 *X, v4 *Y, v4 *Z) {
-  v4 q[3]; const f32 *M = F.sM;
+INL void shadow_at(const Shadow *s, const v4 *P, const v4 *Nv, v4 sg, v4 *X, v4 *Y, v4 *Z) {
+  v4 q[3]; const f32 *M = s->M;
   for (int k = 0; k < 3; k++) q[k] = P[k];
-  if (F.snb != 0) for (int k = 0; k < 3; k++) q[k] = add(q[k], mul(mul(Nv[k], sg), S(F.snb)));
-  *X = add(add(mul(q[0], S(M[0])), mul(q[1], S(M[3]))), add(mul(q[2], S(M[6])), S(M[9])));
-  *Y = add(add(mul(q[0], S(M[1])), mul(q[1], S(M[4]))), add(mul(q[2], S(M[7])), S(M[10])));
-  *Z = add(add(mul(q[0], S(M[2])), mul(q[1], S(M[5]))), add(mul(q[2], S(M[8])), S(M[11])));
+  if (s->nb != 0) for (int k = 0; k < 3; k++) q[k] = add(q[k], mul(mul(Nv[k], sg), S(s->nb)));
+#define ROW(r) add(add(mul(q[0], S(M[r])), mul(q[1], S(M[4 + r]))), add(mul(q[2], S(M[8 + r])), S(M[12 + r])))
+  *X = ROW(0); *Y = ROW(1); *Z = ROW(2);
+  if (s->persp) { v4 w = ROW(3), i = dvd(S(1), vmax(w, S(1e-4f))); *X = mul(*X, i); *Y = mul(*Y, i); *Z = sel(mul(*Z, i), S(-1), wasm_f32x4_gt(w, S(0))); }
+}
+INL v4 vpow(v4 x, f32 e) {                              // x^e for the few exponents in use exactly, the rest closely
+  if (e == 2) return mul(x, x);
+  if (e == 1) return x;
+  if (e == 0) return S(1);
+  if (e == .5f) return sqr(x);
+  f32 a[4]; wasm_v128_store(a, x);
+  for (int i = 0; i < 4; i++) {
+    union { f32 f; int i; } u = { fmx(a[i], 1e-12f) }; int k = (u.i - 0x3f3504f3) >> 23; u.i -= k << 23;
+    f32 q = (u.f - 1)/(u.f + 1), z = q*q, y = e*(k + 2.88539008f*q*(1 + z*(1.f/3 + z*(.2f + z*(1.f/7))))); y = CLAMP(y, -126.f, 126.f);
+    f32 n = __builtin_floorf(y + .5f), t = (y - n)*.693147181f; u.i = ((int)n + 127) << 23; a[i] = u.f*(1 + t*(1 + t*(.5f + t*(1.f/6 + t*(1.f/24 + t*(1.f/120 + t*(1.f/720)))))));
+  }
+  return wasm_v128_load(a);
 }
 INL void shade_as(const u32 rev, TileCtx *c, const u32 *id, v4 px, v4 py, Lit *o, v4 *bb, int coh) {   // rev: three.js version
   int same = same4(id); Plane pl; planes(&pl, id, same);
@@ -679,21 +705,27 @@ INL void shade_as(const u32 rev, TileCtx *c, const u32 *id, v4 px, v4 py, Lit *o
     dfg4(rough, NV, &fx, &fy); lack = sub(S(1), add(fx, fy)); ssd = add(mul(S(.04f), fx), fy); msd = mul(dvd(mul(ssd, S(.08571424f)), sub(S(1), mul(lack, S(.08571424f)))), lack);
     if (rev >= 186) for (int k = 0; k < 3; k++) comp[k] = add(S(1), mul(F0[k], sub(dvd(S(1), add(fx, fy)), S(1))));
   }
-  const Light *L = (Light *)F.lights; o->smix = 0; o->seat[2] = S(-1);
+  const Light *L = (Light *)F.lights; o->smix = o->cone = 0; for (u32 i = 0; i < F.nS; i++) o->seat[i][2] = S(-1);
   u32 lm = d[0]->lmask | d[1]->lmask | d[2]->lmask | d[3]->lmask, recv = d[0]->recv | d[1]->recv | d[2]->recv | d[3]->recv;
   for (u32 li = 0; li < F.nLights && !(un[0] & un[1] & un[2] & un[3]); li++, L++) {
     if (li < 31 && !(lm >> li & 1)) continue;
     v4 l[3], att = S(1);
     if (L->type == 0) for (int k = 0; k < 3; k++) l[k] = S(L->p[k]);
-    else if (L->type == 1) {
+    else if (L->type != 2) {
       for (int k = 0; k < 3; k++) l[k] = sub(S(L->p[k]), P[k]);
-      v4 r2 = dot3(l, l), ir = dvd(S(1), sqr(r2));
+      v4 r2 = dot3(l, l), ir = dvd(S(1), sqr(r2)), cone = S(1);
+      if (L->type == 3) {                               // spot light: fades between two angles
+        v4 a = mul(ir, add(add(mul(l[0], S(L->dir[0])), mul(l[1], S(L->dir[1]))), mul(l[2], S(L->dir[2])))), t = sat(mul(sub(a, S(L->outer)), S(1.f/fmx(L->inner - L->outer, 1e-7f))));
+        if (coh < 0) { f32 lo = hmin(a), hi = hmax(a), g = (hi - lo)*.25f; o->cone |= lo - g < L->inner && hi + g > L->outer && L->inner - L->outer < 4*(hi - lo); }   // the rim crosses this block
+        cone = mul(mul(t, t), sub(S(3), add(t, t))); if (!wasm_v128_any_true(wasm_f32x4_gt(cone, S(0)))) continue;
+      }
       if (L->cut > 0) {
         v4 x = mul(r2, S(1.f/(L->cut*L->cut))); x = sat(sub(S(1), mul(x, x))); att = mul(x, x);
         if (!wasm_v128_any_true(wasm_f32x4_gt(att, S(0)))) continue;
       }
-      if (L->cut < 0) { v4 x = sat(add(S(1), mul(sqr(r2), S(1.f/L->cut)))); att = mul(x, x); if (!wasm_v128_any_true(wasm_f32x4_gt(att, S(0)))) continue; }   // three.js before r155
-      else att = dvd(att, vmax(r2, S(.01f)));
+      if (L->cut < 0) { att = vpow(sat(add(S(1), mul(sqr(r2), S(1.f/L->cut)))), L->decay); if (!wasm_v128_any_true(wasm_f32x4_gt(att, S(0)))) continue; }   // three.js before r155
+      else att = dvd(att, vmax(L->decay == 2 ? r2 : vpow(r2, L->decay*.5f), S(.01f)));
+      if (L->type == 3) att = mul(att, cone);
       for (int k = 0; k < 3; k++) l[k] = mul(l[k], ir);
     } else {                                            // hemisphere: c = sky, cut/pad unused; ground stored in next slot
       const Light *g = L + 1; for (int k = 0; k < 3; k++) l[k] = S(L->p[k]);
@@ -704,20 +736,20 @@ INL void shade_as(const u32 rev, TileCtx *c, const u32 *id, v4 px, v4 py, Lit *o
     v4 NL = dot3(N, l);
     if (!wasm_v128_any_true(wasm_f32x4_gt(NL, S(0)))) continue;
     NL = sat(NL);
-    if ((int)li == F.sl && recv) {
-      v4 X, Y, Z, sz = S(F.ssize); shadow_at(P, Nv, sg, &X, &Y, &Z);
+    if (L->shadow && recv) {
+      const u32 si = L->shadow - 1; const Shadow *sh = SHADOWS + si; v4 X, Y, Z, sz = S(sh->size); shadow_at(sh, P, Nv, sh->nb != 0 ? sel(S(1), sg, wasm_i32x4_eq(wasm_u32x4_make(d[0]->side, d[1]->side, d[2]->side, d[3]->side), wasm_i32x4_splat(1))) : sg, &X, &Y, &Z);   // three.js flips normals here for BackSide only
       v4 ok = wasm_v128_and(wasm_v128_and(wasm_f32x4_ge(X, S(0)), wasm_f32x4_le(X, sz)), wasm_v128_and(wasm_v128_and(wasm_f32x4_ge(Y, S(0)), wasm_f32x4_le(Y, sz)), wasm_f32x4_ge(Z, S(1))));
-      int in = wasm_i32x4_bitmask(ok); f32 x[4], y[4], z[4], s[4], r = F.srad + 1;
+      int in = wasm_i32x4_bitmask(ok); f32 x[4], y[4], z[4], s[4], r = sh->rad + 1;
       f32 bx0 = hmin(X) - r, by0 = hmin(Y) - r, bx1 = hmax(X) + r, by1 = hmax(Y) + r;
-      bb[0] = vmin(bb[0], wasm_f32x4_make(bx0, by0, -bx1, -by1)); bb[1] = vmin(bb[1], wasm_f32x4_make(hmin(Z), -hmax(Z), 0, 0));   // remembered so a moving shadow can wake this block
-      o->seat[0] = X; o->seat[1] = Y; o->seat[2] = sel(Z, S(-1), wasm_v128_and(wasm_v128_and(ok, wasm_f32x4_gt(NL, S(0))), wasm_i32x4_ne(wasm_u32x4_make(d[0]->recv, d[1]->recv, d[2]->recv, d[3]->recv), wasm_i32x4_splat(0))));
+      bb[si*2] = vmin(bb[si*2], wasm_f32x4_make(bx0, by0, -bx1, -by1)); bb[si*2 + 1] = vmin(bb[si*2 + 1], wasm_f32x4_make(hmin(Z), -hmax(Z), 0, 0));   // remembered so a moving shadow can wake this block
+      o->seat[si][0] = X; o->seat[si][1] = Y; o->seat[si][2] = sel(Z, S(-1), wasm_v128_and(wasm_v128_and(ok, wasm_f32x4_gt(mul(att, NL), S(0))), wasm_i32x4_ne(wasm_u32x4_make(d[0]->recv, d[1]->recv, d[2]->recv, d[3]->recv), wasm_i32x4_splat(0))));
       if (in) {
-        int u = in == 15 ? shadow_box(bx0, by0, bx1, by1, hmin(Z), hmax(Z)) : -1; o->smix = u < 0;
-        if (u >= 0) att = S(1.f - F.sint*(1 - u));
+        int u = in == 15 ? shadow_box(sh, bx0, by0, bx1, by1, hmin(Z), hmax(Z)) : -1; o->smix |= u < 0;
+        if (u >= 0) { if (!u) att = mul(att, S(1.f - sh->strength)); }
         else {
           wasm_v128_store(x, X); wasm_v128_store(y, Y); wasm_v128_store(z, Z); f32 fpx[4], fpy[4]; wasm_v128_store(fpx, px); wasm_v128_store(fpy, py);
-          for (int i = 0; i < 4; i++) s[i] = (in >> i & 1) && d[i]->recv ? 1.f - F.sint*(1.f - (rev >= 182 ? pcf5(x[i], y[i], z[i], fpx[i], fpy[i]) : pcf(x[i], y[i], z[i]))) : 1.f;
-          att = wasm_v128_load(s);
+          for (int i = 0; i < 4; i++) s[i] = (in >> i & 1) && d[i]->recv ? 1.f - sh->strength*(1.f - (rev >= 182 ? pcf5(sh, x[i], y[i], z[i], fpx[i], fpy[i]) : pcf(sh, x[i], y[i], z[i]))) : 1.f;
+          att = mul(att, wasm_v128_load(s));
         }
         if (!wasm_v128_any_true(wasm_f32x4_gt(mul(att, NL), S(0)))) continue;
       }
@@ -823,19 +855,19 @@ INL void put(u32 *dst, v4 c, int dbg) {
   wasm_v128_store(dst, c);
 }
 // colour 4 arbitrary (triangle, position) pairs
-INL v4 colour4(TileCtx *c, const u32 *id, v4 px, v4 py, v4 *bb, int coh, v4 *seat) {
-  v4 col[3]; Lit l; shade4(c, id, px, py, &l, bb, coh); if (seat) { seat[0] = l.seat[0]; seat[1] = l.seat[1]; seat[2] = l.seat[2]; } c->samples += 4;
+INL v4 colour4(TileCtx *c, const u32 *id, v4 px, v4 py, v4 *bb, int coh, v4 (*seat)[3]) {
+  v4 col[3]; Lit l; shade4(c, id, px, py, &l, bb, coh); if (seat) for (u32 s = 0; s < F.nS; s++) for (int k = 0; k < 3; k++) seat[s][k] = l.seat[s][k]; c->samples += 4;
   for (int k = 0; k < 3; k++) col[k] = add(mul(l.b[k], l.d[k]), l.s[k]);
   return pack(col, l.b[3]);
 }
 static void shade_px(TileCtx *c, int x, int y) {        // 4x1 pixels, fully shaded
   v4 ids = wasm_v128_load(c->id + AT(x, y)); int m = wasm_i32x4_bitmask(wasm_i32x4_eq(ids, wasm_i32x4_splat(0)));
-  f32 *seat = (f32 *)F.seat + ((c->oy + y)*F.v[0].stride + c->ox + x)*3; v4 st[3];   // where these pixels look in the shadow map
-  if (m == 15) { if (c->opaque) wasm_v128_store(seat + 8, S(-1)); return; }
+  f32 *seat = (f32 *)F.seat + ((c->oy + y)*F.v[0].stride + c->ox + x)*3; v4 st[MAXS][3]; const u32 plane = F.v[0].stride*F.v[0].rows*3;   // where these pixels look in the shadow maps
+  if (m == 15) { if (c->opaque) for (u32 s = 0; s < F.nS; s++) wasm_v128_store(seat + s*plane + 8, S(-1)); return; }
   _Alignas(16) u32 id[4]; wasm_v128_store(id, ids);
   if (m) { u32 g = id[__builtin_ctz(~m)]; for (int i = 0; i < 4; i++) if (!id[i]) id[i] = g; }
   put(c->src + y*TILE + x, colour4(c, id, add(S(c->ox + x + .5f), wasm_f32x4_const(0,1,2,3)), S(c->oy + y + .5f), c->bb[c->curb], 1, st), 2);
-  if (c->opaque) { st[2] = sel(S(-1), st[2], wasm_i32x4_eq(ids, wasm_i32x4_splat(0))); for (int k = 0; k < 3; k++) wasm_v128_store(seat + k*4, st[k]); }
+  if (c->opaque) for (u32 s = 0; s < F.nS; s++) { st[s][2] = sel(S(-1), st[s][2], wasm_i32x4_eq(ids, wasm_i32x4_splat(0))); for (int k = 0; k < 3; k++) wasm_v128_store(seat + s*plane + k*4, st[s][k]); }
   c->samples -= __builtin_popcount(m);
 }
 INL f32 range4(v4 v) { f32 q[4]; wasm_v128_store(q, v); return fmx(fmx(q[0],q[1]),fmx(q[2],q[3])) - fmn(fmn(q[0],q[1]),fmn(q[2],q[3])); }
@@ -869,6 +901,7 @@ static int interp_block(TileCtx *c, int x, int y, int n) {
   // 3. shade the corners
   f32 X = c->ox + x + .5f, Y = c->oy + y + .5f; Lit l; v4 cc[3];
   shade4(c, k, wasm_f32x4_make(X, X+e, X, X+e), wasm_f32x4_make(Y, Y, Y+e, Y+e), &l, c->bb[c->curb], -1); c->samples += 4;
+  if (l.cone) return 0;
   if (l.smix) return -1;                                // a shadow edge crosses this block
   // 4. lighting smooth enough? contrast in display space, and normal spread vs. highlight width
   const Draw *d = drawOf(k[0]); f32 thr = c->thr;
@@ -999,10 +1032,11 @@ typedef struct { u32 id[4], e[4], n; f32 x[4], y[4], w[4]; } Queue;
 static void flush(TileCtx *c, Queue *q, int opaque) {
   if (!q->n) return;
   for (u32 i = q->n; i < 4; i++) { q->id[i] = q->id[0]; q->x[i] = q->x[0]; q->y[i] = q->y[0]; }
-  v4 bb[2] = { S(1e9f), S(1e9f) }; u32 p[4]; wasm_v128_store(p, colour4(c, q->id, wasm_v128_load(q->x), wasm_v128_load(q->y), bb, 0, 0));
+  v4 bb[MAXS*2]; for (u32 k = 0; k < F.nS*2; k++) bb[k] = S(1e9f);
+  u32 p[4]; wasm_v128_store(p, colour4(c, q->id, wasm_v128_load(q->x), wasm_v128_load(q->y), bb, 0, 0));
   for (u32 i = 0; i < q->n; i++) {
     c->eacc[q->e[i]] = add(c->eacc[q->e[i]], mul(premul(p[i], opaque), S(q->w[i])));
-    int o = c->epos[q->e[i]], b = (o >> 9)*8 + ((o & 63) >> 3); c->eb[b][0] = vmin(c->eb[b][0], bb[0]); c->eb[b][1] = vmin(c->eb[b][1], bb[1]);
+    int o = c->epos[q->e[i]], b = (o >> 9)*8 + ((o & 63) >> 3); for (u32 k = 0; k < F.nS*2; k++) c->eb[b][k] = vmin(c->eb[b][k], bb[k]);
   }
   q->n = 0;
 }
@@ -1085,22 +1119,21 @@ static u64 changed(TileCtx *c, u64 mask, u32 sky, const Block *B) {
     if (c->sd >> b & 1 && !(c->full >> b & 1)) {        // a shadow moved here: which pixels does it cross?
       if (B[b].mode & 16 || B[b].th) c->full |= 1ull << b; else for (int k4 = 0; k4 < 4; k4++) {
        int qx = x + (k4 & 1)*4, qy = y + (k4 >> 1)*4, corner = B[b].mode >> k4 & 1; v4 X[4], Y[4], Z[4];
-       if (!corner) {                                   // pixels that did not move look where they looked before
+       if (corner) { for (int j = qy; j < qy + 4; j++) c->want[j] |= 15ull << qx; any = 1; continue; }
+       for (u32 s = 0; s < F.nS; s++) {                 // pixels that did not move look where they looked before
+         const Shadow *sh = SHADOWS + s; const f32 *seat = (f32 *)F.seat + (s*F.v[0].rows*F.v[0].stride + (c->oy + qy)*F.v[0].stride + c->ox + qx)*3;
          v4 lo = S(1e9f), hi = S(-1e9f);
          for (int j = 0; j < 4; j++) {
-           const f32 *q = (f32 *)F.seat + ((c->oy + qy + j)*F.v[0].stride + c->ox + qx)*3; X[j] = wasm_v128_load(q); Y[j] = wasm_v128_load(q + 4); Z[j] = wasm_v128_load(q + 8);
+           const f32 *q = seat + j*F.v[0].stride*3; X[j] = wasm_v128_load(q); Y[j] = wasm_v128_load(q + 4); Z[j] = wasm_v128_load(q + 8);
            v4 off = wasm_f32x4_lt(Z[j], S(0)); lo = vmin(lo, sel(S(1e9f), Z[j], off)); hi = vmax(hi, sel(S(-1e9f), Z[j], off));
          }
-         f32 e = F.srad + 1; f32 bx[6] = { hmin(vmin(vmin(X[0], X[1]), vmin(X[2], X[3]))) - e, hmin(vmin(vmin(Y[0], Y[1]), vmin(Y[2], Y[3]))) - e, hmax(vmax(vmax(X[0], X[1]), vmax(X[2], X[3]))) + e, hmax(vmax(vmax(Y[0], Y[1]), vmax(Y[2], Y[3]))) + e, hmin(lo), hmax(hi) };
-         int near = bx[5] > 0 && shadow_moved(bx[0], bx[1], bx[2], bx[3], bx[4], bx[5]);
-         if (!near) continue;
-       }
-       for (int j = qy, i = qx; j < qy + 4; j++) {
-        u64 m = 0; if ((c->want[j] >> i & 15) == 15) continue;
-        if (corner) { c->want[j] |= 15ull << i; any = 1; continue; }
-        f32 e = F.srad + 1, z1 = hmax(Z[j - qy]); v4 zz = Z[j - qy];
-        if (z1 > 0 && shadow_moved(hmin(X[j - qy]) - e, hmin(Y[j - qy]) - e, hmax(X[j - qy]) + e, hmax(Y[j - qy]) + e, hmin(sel(S(1e9f), zz, wasm_f32x4_lt(zz, S(0)))), z1)) m = 15;
-        c->want[j] |= m << i; any |= m;
+         f32 e = sh->rad + 1, z1 = hmax(hi);
+         if (!(z1 > 0 && shadow_moved(sh, hmin(vmin(vmin(X[0], X[1]), vmin(X[2], X[3]))) - e, hmin(vmin(vmin(Y[0], Y[1]), vmin(Y[2], Y[3]))) - e, hmax(vmax(vmax(X[0], X[1]), vmax(X[2], X[3]))) + e, hmax(vmax(vmax(Y[0], Y[1]), vmax(Y[2], Y[3]))) + e, hmin(lo), z1))) continue;
+         for (int i = 0; i < 4; i++) {
+           if ((c->want[qy + i] >> qx & 15) == 15) continue;
+           v4 zz = Z[i]; f32 z1 = hmax(zz);
+           if (z1 > 0 && shadow_moved(sh, hmin(X[i]) - e, hmin(Y[i]) - e, hmax(X[i]) + e, hmax(Y[i]) + e, hmin(sel(S(1e9f), zz, wasm_f32x4_lt(zz, S(0)))), z1)) { c->want[qy + i] |= 15ull << qx; any = 1; }
+         }
        }
       }
       if (B[b].mode >> 5) any = 1;                      // a quarter kept from corner lighting only by a shadow edge gets another try
@@ -1161,14 +1194,14 @@ static u64 layer(TileCtx *c, u64 mask, const u32 *list, u32 n, int opaque, u32 s
 static void sort_ids(u32 *a, u32 n) {                   // draw order = id order
   for (u32 g = n/2; g; g /= 2) for (u32 i = g; i < n; i++) { u32 v = a[i], j = i; for (; j >= g && a[j-g] > v; j -= g) a[j] = a[j-g]; a[j] = v; }
 }
-static int woken(const Look *l) {
+static int woken(const Shadow *s, const Look *l) {
   // only if a texel there crossed one of the depths compared: a shadow that stays a shadow wakes nobody
   u32 k = l->box, x0 = k & 255, y0 = k >> 8 & 255, x1 = k >> 16 & 255, y1 = k >> 24, sb = F.ssize >> 3;
-  for (u32 y = y0; y <= y1 && x0 <= x1; y++) for (u32 x = x0; x <= x1; x++) { u32 i = y*sb + x; if (((unsigned char *)F.sdirty)[i] && l->z1 >= ((f32 *)F.slo)[i] && l->z0 < ((f32 *)F.shi)[i]) return 1; }
+  for (u32 y = y0; y <= y1 && x0 <= x1; y++) for (u32 x = x0; x <= x1; x++) { u32 i = y*sb + x; if (((unsigned char *)s->dirty)[i] && l->z1 >= ((f32 *)s->lo)[i] && l->z0 < ((f32 *)s->hi)[i]) return 1; }
   return 0;
 }
-static void look(Look *o, const v4 *bb, int whole) {
-  f32 a[4], z[4]; wasm_v128_store(a, bb[0]); wasm_v128_store(z, bb[1]); int s = F.ssize - 1; Look n = { 0x000000ff, z[0], -z[1] };   // empty box
+static void look(const Shadow *sh, Look *o, const v4 *bb, int whole) {
+  f32 a[4], z[4]; wasm_v128_store(a, bb[0]); wasm_v128_store(z, bb[1]); int s = sh->size - 1; Look n = { 0x000000ff, z[0], -z[1] };   // empty box
   if (!(a[0] > 1e8f || a[0] > s || a[1] > s || a[2] > 0 || a[3] > 0)) { u32 x0 = CLAMP((int)a[0], 0, s) >> 3, y0 = CLAMP((int)a[1], 0, s) >> 3, x1 = CLAMP((int)-a[2], 0, s) >> 3, y1 = CLAMP((int)-a[3], 0, s) >> 3; n.box = x0 | y0 << 8 | x1 << 16 | y1 << 24; }
   u32 k = n.box, p = o->box;
 #define PICK(sh, op) ((p >> sh & 255) op (k >> sh & 255) ? (p >> sh & 255) : (k >> sh & 255)) << sh
@@ -1182,7 +1215,7 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
   const View *w = &F.v[0]; u64 h = tile_hash(w, ti, fh), *old = (u64 *)w->hashes + ti, *bh = (u64 *)F.bhash + ti*64, sd = 0, mask = ~0ull, bg = fh | 1;
   unsigned char *lowq = (unsigned char *)F.lowq + ti; int same = F.reuse && *old == h; Block *B = (Block *)F.bbb + ti*64; u32 m;
   c->sd = c->se = 0;
-  if (F.sdirtyAny && F.reuse && F.still) for (int b = 0; b < 64; b++) { c->sd |= (u64)woken(&B[b].px) << b; c->se |= (u64)woken(&B[b].edge) << b; }   // did a shadow change where this block looks?
+  if (F.sdirtyAny && F.reuse && F.still) for (int b = 0; b < 64; b++) for (u32 s = 0; s < F.nS; s++) { c->sd |= (u64)woken(SHADOWS + s, B[b].px + s) << b; c->se |= (u64)woken(SHADOWS + s, B[b].edge + s) << b; }   // did a shadow change where this block looks?
   sd = c->sd | c->se;
   if (same && !sd) {
     if (!*lowq) return;
@@ -1210,7 +1243,7 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
   __builtin_memset(c->id, 0, sizeof c->id); __builtin_memset(c->iw, 0, sizeof c->iw); __builtin_memset(c->hiz, 0, sizeof c->hiz); __builtin_memset(c->sf, 0, sizeof c->sf);
   __builtin_memset(c->iwSave, 0, sizeof c->iwSave); __builtin_memset(c->want, 0, sizeof c->want); __builtin_memset(c->out, 0, sizeof c->out);
   for (int i = 0; i < TILE*TILE; i += 4) wasm_v128_store(c->dst + i, wasm_u32x4_splat(F.bg));
-  for (int b = 0; b < 64; b++) c->bb[b][0] = c->bb[b][1] = c->eb[b][0] = c->eb[b][1] = S(1e9f);
+  for (int b = 0; b < 64; b++) for (u32 k = 0; k < F.nS*2; k++) c->bb[b][k] = c->eb[b][k] = S(1e9f);
   for (u32 i = 0; i < n; i++) raster(c, TRI(c->list[i]), c->list[i], r, F.aa);
   mask = layer(c, mask, c->list, n, 1, (u32)(fh >> 20) | 1); if (!mask) return;
   F.tilesDrawn[tid]++; c->blocks += __builtin_popcountll(mask);
@@ -1233,7 +1266,7 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
       u32 *o = (u32 *)F.color + (c->oy + j)*w->stride + c->ox + x, *d = c->dst + j*TILE + x, m = c->out[j] >> x & 255; if (m != 255) whole = 0;
       if (m == 255) { wasm_v128_store(o, wasm_v128_load(d)); wasm_v128_store(o + 4, wasm_v128_load(d + 4)); } else for (; m; m &= m - 1) { int i = __builtin_ctz(m); o[i] = d[i]; }
     }
-    look(&B[b].px, c->bb[b], whole); look(&B[b].edge, c->eb[b], whole);
+    for (u32 s = 0; s < F.nS; s++) { look(SHADOWS + s, B[b].px + s, c->bb[b] + s*2, whole); look(SHADOWS + s, B[b].edge + s, c->eb[b] + s*2, whole); }
   }
   for (int y = 0; y < 64; y++) c->pixels += __builtin_popcountll(c->out[y]);
   __builtin_memcpy((u64 *)F.touched + ti*64, c->out, sizeof c->out);

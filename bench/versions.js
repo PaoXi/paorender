@@ -9,7 +9,7 @@ if (process.argv[3] === 'child') {
   }
   console.log(JSON.stringify({ out, notes: [...notes] })); await b.close(); s.close();
 } else {
-  const dir = path.resolve(process.argv[2]), names = process.argv[3] || 'simple,gallery,product,glass,fox,bottle,leaves,dense', all = {}, said = {};
+  const dir = path.resolve(process.argv[2]), names = process.argv[3] || 'simple,gallery,product,glass,fox,bottle,leaves,dense,stage,room', all = {}, said = {};
   for (const v of fs.readdirSync(dir).filter(f => fs.existsSync(path.join(dir, f, 'build')))) {
     const r = spawnSync(process.execPath, [import.meta.filename, 'x', 'child', names, ...(process.env.SHOTS ? [path.join(process.env.SHOTS, v)] : [])], { env: { ...process.env, THREE_DIR: path.join(dir, v) } }), line = r.stdout.toString().trim().split('\n').pop();
     try { const o = JSON.parse(line); all[v] = o.out; for (const n of o.notes) (said[n] ??= []).push(v); } catch { all[v] = { error: r.stderr.toString().slice(0, 80) }; }

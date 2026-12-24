@@ -79,4 +79,24 @@ export const scenes = {
     s.sun(0xffffff, 2.5, 7); s.scene.add(new THREE.AmbientLight(0xffffff, .9));
     return { ...s, update(t) { s.camera.position.set(Math.sin(t * .3) * 8, 3.5, Math.cos(t * .3) * 8); s.camera.lookAt(0, 1.8, 0); } };
   } },
+  stage: { label: 'Stage: 4 spot lights with shadows', make() {
+    const s = base(0x05060a), g = s.shapes(), objs = [], spots = []; s.floor(30, 8); s.mesh(new THREE.BoxGeometry(16, 7, .3), std({ color: 0x8a8f9c, roughness: .8 }), 0, 3.5, -5);
+    for (let i = 0; i < 10; i++) objs.push(s.mesh(g[i % 5], std({ color: new THREE.Color().setHSL(i / 10, .45, .6), roughness: .35, metalness: i % 4 === 3 ? 1 : 0 }), (i % 5 - 2) * 2.3, 1, (i / 5 | 0) * 2.4 - 1.8));
+    const fence = new THREE.DataTexture(new Uint8Array(64 * 64 * 4).map((_, i) => (i & 3) < 3 ? 190 : ((i >> 2) & 15) < 5 || (i >> 8) % 16 < 5 ? 255 : 0), 64, 64); fence.colorSpace = THREE.SRGBColorSpace; fence.magFilter = THREE.LinearFilter; fence.minFilter = THREE.LinearMipmapLinearFilter; fence.generateMipmaps = fence.needsUpdate = true;
+    s.mesh(new THREE.PlaneGeometry(4, 4), std({ map: fence, alphaTest: .5, side: THREE.DoubleSide }), 4.5, 2, 2.6);
+    [[0xffd9a8, 260, .42, 0, 0, 1024], [0x7fb0ff, 220, .5, .4, 0, 1024], [0xff7f9f, 200, .36, 1, 26, 512], [0xffffff, 120, .6, .2, 0, 512]].forEach(([c, power, angle, penumbra, distance, size], i) => {
+      const l = new THREE.SpotLight(c, power, distance, angle, penumbra); l.castShadow = true; l.shadow.mapSize.set(size, size); l.shadow.bias = -.0005; l.shadow.normalBias = .02; l.position.set((i - 1.5) * 4, 7.5, 6 - i); l.target.position.set((1.5 - i) * 1.5, 0, 0); s.scene.add(l, l.target); spots.push(l); });
+    s.scene.add(new THREE.AmbientLight(0xffffff, .15));
+    return { ...s, update(t) { objs.forEach((o, i) => { if (i % 2) o.rotation.y = t + i; }); spots[1].target.position.x = Math.sin(t * .7) * 4; s.camera.position.set(Math.sin(t * .15) * 9, 5, 11); s.camera.lookAt(0, 1.2, 0); } };
+  } },
+  room: { label: 'Room: a swinging lamp and a torch', make() {
+    const s = base(0x000000), g = s.shapes(), wall = std({ color: 0xc8b89c, roughness: .9, side: THREE.DoubleSide }), r = s.mesh(new THREE.BoxGeometry(10, 5, 8), wall, 0, 2.5, 0); r.material.side = THREE.BackSide; r.material.shadowSide = THREE.DoubleSide;
+    for (let i = 0; i < 5; i++) s.mesh(g[i], std({ color: new THREE.Color().setHSL(i / 5, .5, .6), roughness: .4 }), i * 1.7 - 3.4, .9, i % 2 * 1.6 - 1.5);
+    const leaf = new THREE.DataTexture(new Uint8Array(32 * 32 * 4).map((_, i) => (i & 3) < 3 ? 160 : Math.hypot(((i >> 2) & 31) - 16, (i >> 7) - 16) < 11 ? 0 : 255), 32, 32); leaf.colorSpace = THREE.SRGBColorSpace; leaf.wrapS = leaf.wrapT = THREE.RepeatWrapping; leaf.repeat.set(12, 5); leaf.magFilter = THREE.LinearFilter; leaf.minFilter = THREE.LinearMipmapLinearFilter; leaf.generateMipmaps = leaf.needsUpdate = true;
+    s.mesh(new THREE.PlaneGeometry(9.8, 4), std({ map: leaf, alphaTest: .5, side: THREE.DoubleSide }), 0, 2, -1.2);
+    const lamp = new THREE.SpotLight(0xffe0b0, 25, 0, 1.25, .3, 1), torch = new THREE.SpotLight(0xa8c8ff, 40, 12, .35, 0, 1.4);
+    for (const l of [lamp, torch]) { l.castShadow = true; l.shadow.bias = -.001; l.shadow.normalBias = .03; l.shadow.mapSize.set(1024, 1024); s.scene.add(l, l.target); }
+    torch.position.set(-3, 2, 3.8); torch.target.position.set(2, 1, -3); s.scene.add(new THREE.AmbientLight(0xffffff, .2));
+    return { ...s, update(t) { const a = Math.sin(t * 1.5) * .5; lamp.position.set(Math.sin(a) * 1.5, 4.8 - Math.cos(a), 0); lamp.target.position.set(Math.sin(a) * 4, 0, -.4); s.camera.position.set(3.5, 2.6, 3.6); s.camera.lookAt(-.5, 1.6, -1); } };
+  } },
 };

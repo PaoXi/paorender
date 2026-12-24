@@ -100,7 +100,7 @@ Skipping unchanged tiles by hashing their input is known from GPU hardware resea
 - Meshes, `InstancedMesh`, `SkinnedMesh` (animated characters), models from `GLTFLoader`
 - `MeshStandardMaterial`: color, map, normal, roughness, metalness, AO and emissive maps, opacity, alphaTest, flat shading, both sides. `MeshBasicMaterial`, `MeshLambertMaterial`
 - `scene.environment` and `scene.background` from equirectangular images (e.g. `RGBELoader`), solid backgrounds
-- Directional, point, ambient and hemisphere lights; shadows from one directional light (PCFShadowMap)
+- Directional, spot, point, ambient and hemisphere lights; shadows from up to four directional or spot lights (PCFShadowMap). A light that moves only wakes the objects it reaches
 - 4x antialiasing; tone mapping: Linear, Reinhard, ACES, Neutral
 
 ## three.js versions
@@ -115,16 +115,18 @@ r152 and newer; tested up to r188. three.js changed how it draws light, soft sha
 | r187 | 51.1 | 46.5 | 45.3 | 44.6 | 47.8 | 39.5 | 33.9 | 42.5 |
 | r188 | 51.4 | 46.7 | 45.7 | 45.0 | 47.8 | 39.4 | 34.8 | 42.9 |
 
+Two later scenes with spot lights: stage 42.1 (r152) and 49.0-49.6 (r155 to r188), room 36.5 and 38.5-38.7.
+
 The newer lighting does more work: r188 costs 6-23% more CPU time than r170 in our scenes. A three.js version newer than r188 is drawn like r188.
 
 ## Not yet
-Custom shaders, spot lights, shadows from other or several lights, morph targets, glass refraction, clearcoat, per-map texture transforms, compressed glTF (Draco, KTX2 need their loaders and are untested), post-processing. Unsupported features log a warning.
+Custom shaders, shadows from point lights or from more than four lights, spot light textures, morph targets, glass refraction, clearcoat, per-map texture transforms, compressed glTF (Draco, KTX2 need their loaders and are untested), post-processing. Unsupported features log a warning.
 
 ## Pages
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page, `node bench/demo.js` the built demo on a host without headers, `node bench/versions.js <folder>` match against WebGL for every three.js version in a folder. `THREE_DIR=<three folder>` runs the pages, the demo build and all checks with another three.js.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/lights.js` the same while shadow lights come, go and change, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page, `node bench/demo.js` the built demo on a host without headers, `node bench/versions.js <folder>` match against WebGL for every three.js version in a folder. `THREE_DIR=<three folder>` runs the pages, the demo build and all checks with another three.js.
 
 ## Third-party data
 `lib/dfg.js` holds a small reflectance table from three.js (MIT, Copyright 2010-2026 three.js authors).

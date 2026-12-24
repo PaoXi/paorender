@@ -17,7 +17,7 @@
     "start": "node server.js",
     "build": "sh build.sh",
     "demo": "node demo/build.js",
-    "test": "node bench/app.js && node bench/exact.js",
+    "test": "node bench/app.js && node bench/exact.js && node bench/lights.js",
     "bench": "node bench/run.js"
   },
   "peerDependencies": {
