@@ -1,0 +1,36 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>PaoRender demo</title>
+<meta name=description content="Ordinary three.js scenes drawn by the processor, for people without a usable graphics card.">
+<link rel=icon href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312302f'/%3E%3Cpath d='M6 8l7 4h6l7-4-3 13-7 6-7-6z' fill='%23f0703f'/%3E%3C/svg%3E">
+<script src=isolate.js></script>
+<script type=importmap>{"imports":{"three":"./three/three.module.min.js","three/addons/":"./three/addons/","paorender":"./lib/paorender.js"}}</script>
+<style>
+:root{color-scheme:light;--sky:#b9d9d6;--ink:#12302f;--fox:#c8431d;--deep:#12302f;--leaf:#dfe9c8}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--sky);color:var(--ink);font:17px/1.55 "Avenir Next",Avenir,"Segoe UI",Cantarell,Ubuntu,system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(32px,4.6vw,56px);line-height:1.05;font-weight:800;letter-spacing:-.02em;margin:0 0 12px;max-width:15em;text-wrap:balance}h2{font-size:clamp(24px,2.6vw,34px);line-height:1.15;font-weight:800;letter-spacing:-.01em;margin:0 0 14px;text-wrap:balance}p{margin:0 0 14px;max-width:62ch}a{color:inherit}
+.band{padding:clamp(28px,5vw,72px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+.top{padding-top:clamp(24px,3.4vw,48px);padding-bottom:0}.top p{font-size:19px;max-width:44ch}
+#v{position:relative;height:clamp(300px,58vh,640px);touch-action:pan-y}#v canvas{position:absolute;inset:0;width:100%;height:100%}#v.drop{outline:4px dashed var(--fox);outline-offset:-10px}#o{pointer-events:none;image-rendering:pixelated}
+#msg{position:absolute;left:max(5vw,16px);bottom:16px;margin:0;padding:8px 14px;background:#fff;border-radius:8px;max-width:min(60ch,90vw)}#msg:empty{display:none}
+.bar{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:center;background:var(--deep);color:#fff;padding:14px max(5vw,16px)}
+select,button,.file{font:inherit;font-size:16px;min-height:44px;padding:8px 16px;border-radius:8px;border:2px solid #fff5;background:transparent;color:#fff;cursor:pointer;display:inline-flex;align-items:center}select option{color:#000}button[aria-pressed=true]{background:#fff;color:var(--deep);border-color:#fff}.file input{position:absolute;opacity:0;width:1px;height:1px}:focus-visible,.file:focus-within{outline:3px solid #ffb59d;outline-offset:2px}
+#n{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 28px;background:var(--deep);color:#fff;padding:6px max(5vw,16px) 26px;margin:0}#n div{display:flex;flex-direction:column-reverse}#n dd{margin:0;font-size:clamp(24px,3.4vw,42px);font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}#n dt{font-size:15px;color:#c5dcda}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(28px,6vw,90px)}.leaf{background:var(--leaf)}.fox{background:var(--fox);color:#fff}
+ol,ul{margin:0;padding-left:1.2em}li{margin-bottom:10px;max-width:58ch}pre{overflow-x:auto;background:var(--deep);color:#eaf4f2;padding:18px 20px;border-radius:10px;font:15px/1.6 ui-monospace,Menlo,Consolas,monospace;margin:0 0 16px}pre s{color:#93aeab}small{font-size:14px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}#n{grid-template-columns:repeat(2,minmax(0,1fr))}#v{height:52vh}}
+</style>
+<header class="band top"><div class=in><h1>3D for computers without a good graphics card</h1><p>This scene uses no WebGL and no WebGPU. PaoRender computes it on your processor, and works only on what changes.</p></div></header>
+<main>
+<div id=v><canvas id=c role=img aria-label="Live 3D scene; drag sideways to look around"></canvas><canvas id=o hidden></canvas><p id=msg role=status>Loading the scene…</p></div>
+<div class=bar><select id=scene aria-label=Scene><option value=garden>Fox in a garden</option><option value=bottle>Water bottle (9 MB download)</option><option value=heavy>Heavy: 700,000 triangles</option><option value=own hidden>Your model</option></select>
+<button id=eye aria-pressed=false>Show what is redrawn</button><button id=turn aria-pressed=false>Turn the camera</button><button id=stop aria-pressed=false>Freeze</button><label class=file>Open your .glb<input id=file type=file accept=.glb></label></div>
+<dl id=n><div><dt>of the picture redrawn</dt><dd id=n1>–</dd></div><div><dt>per frame</dt><dd id=n2>–</dd></div><div><dt>processor threads awake</dt><dd id=n3>–</dd></div><div><dt>resolution</dt><dd id=n4>–</dd></div></dl>
+<section class="band leaf"><div class="in two"><div><h2>It works like an eye</h2><p>Press “Show what is redrawn”. Everything that turns dark was left alone in that frame.</p></div>
+<ol><li><b>Nothing moves:</b> no drawing at all. Press “Freeze” and the threads go to sleep.</li><li><b>Something moves:</b> only the pixels that now look different are computed again, shadows included.</li><li><b>The camera moves:</b> everything changes, so slow computers get fewer pixels and simpler distant shapes. Once it rests, the picture is sharp again.</li></ol></div></section>
+<section class=band><div class="in two"><div><h2>One line changes in a three.js app</h2><p>With a usable graphics card the app keeps using it. Without one, PaoRender takes over.</p></div><div><pre><code>import { createRenderer } from 'paorender';
+
+<s>// const renderer = new THREE.WebGLRenderer({ canvas });</s>
+const renderer = await createRenderer({ canvas });</code></pre><p>The page must be cross-origin isolated. Where you cannot set headers, include <code>isolate.js</code>, as this page does.</p></div></div></section>
+<section class="band fox"><div class="in two"><div><h2>What it does today</h2><ul><li>Standard, Lambert and Basic materials with their usual textures</li><li>Animated characters, instancing, transparency and cut-outs</li><li>Shadows from one sun, reflections from a surrounding image</li><li>Smooth edges and automatic resolution</li></ul></div><div><h2>What it does not</h2><ul><li>Custom shaders, post-processing, lines, points and sprites</li><li>Shadows from lamps, or from more than one light</li><li>Match the speed of a good graphics card</li></ul><p>It is an early prototype, tested with three.js r170 in Chromium and Firefox on Linux.</p></div></div></section>
+</main>
+<footer class=band><div class=in><small>PaoRender is MIT licensed. Fox: PixelMannen (CC0), rigging by tomkranis and conversion by @AsoboStudio and @scurest (CC-BY 4.0). Water bottle: Microsoft (CC0). Files you open stay on your computer. <a href=NOTICE.txt>All credits</a></small></div></footer>
+<script type=module src=main.js></script></html>

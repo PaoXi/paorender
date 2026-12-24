@@ -19,12 +19,21 @@ Your site must send these two headers, because the renderer shares memory betwee
     Cross-Origin-Opener-Policy: same-origin
     Cross-Origin-Embedder-Policy: require-corp
 
+On hosts where you cannot set headers, such as GitHub Pages, copy `lib/isolate.js` next to your page and load it first:
+
+```html
+<script src="isolate.js"></script>
+```
+
+It adds the headers in the browser with a service worker, and reloads the page once on the first visit. It needs HTTPS (or localhost) and does not work where service workers are blocked, as in some private windows.
+
 Differences to know about: shadows are on by default, `render()` returns a promise and skips a frame if the previous one is still being drawn, and `maxPixelRatio` is 1.
 
 ## Develop
 
     npm install
     npm start          # http://localhost:8420
+    npm run demo       # builds the demo page into dist/, ready for any static host
     npm test           # drop-in app + pixel-exact reuse (needs Chromium; CHROME=/path overrides; BROWSER=firefox uses Firefox)
     npm run bench      # speed and match against WebGL
     npm run build      # rebuild lib/core.wasm from src/core.c (needs clang and python3)
@@ -101,7 +110,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page, `node bench/demo.js` the built demo on a host without headers.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).
