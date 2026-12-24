@@ -1,0 +1,36 @@
+{
+ "still": {
+  "software": {
+   "cores": 7.4,
+   "fps": 3.3,
+   "cpuMsPerFrame": 2222
+  },
+  "noskip": {
+   "cores": 5.05,
+   "fps": 30.3,
+   "cpuMsPerFrame": 166.6
+  },
+  "ours": {
+   "cores": 0.05,
+   "fps": 30.2,
+   "cpuMsPerFrame": 1.7
+  }
+ },
+ "one moving object": {
+  "software": {
+   "cores": 7.6,
+   "fps": 3.3,
+   "cpuMsPerFrame": 2282.5
+  },
+  "noskip": {
+   "cores": 5.84,
+   "fps": 30.1,
+   "cpuMsPerFrame": 193.6
+  },
+  "ours": {
+   "cores": 1.45,
+   "fps": 30.1,
+   "cpuMsPerFrame": 48.1
+  }
+ }
+}

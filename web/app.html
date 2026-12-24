@@ -1,0 +1,28 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Ordinary three.js app</title>
+<script type=importmap>{"imports":{"three":"/three/three.module.js","three/addons/":"/three/addons/","paorender":"/lib/paorender.js"}}</script>
+<style>body{margin:0;overflow:hidden;background:#20242b}canvas{display:block}p{position:fixed;left:12px;bottom:8px;margin:0;color:#fff;font:14px system-ui,sans-serif}</style><p id=who role=status></p>
+<script type=module>
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createRenderer } from 'paorender';
+
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x20242b);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100); camera.position.set(3, 2.5, 5);
+
+const force = new URLSearchParams(location.search).get('force') ?? undefined;
+const renderer = await createRenderer({ antialias: true, force });      // <- the only changed line
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshStandardMaterial({ color: 0x778088 })); floor.rotation.x = -Math.PI / 2; floor.position.y = -1; floor.receiveShadow = true;
+const cube = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshStandardMaterial({ color: 0xff8844, roughness: 0.4 })); cube.castShadow = true;
+const sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(3, 6, 2); sun.castShadow = true;
+scene.add(floor, cube, sun, new THREE.HemisphereLight(0xbfd4ff, 0x40382f, 1));
+
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+document.getElementById('who').textContent = renderer.isPaoRenderer ? 'Drawn by the CPU (PaoRender)' : 'Drawn by the GPU (WebGL)';
+renderer.setAnimationLoop(t => { cube.rotation.set(t / 2000, t / 1500, 0); controls.update(); renderer.render(scene, camera); });
+</script></html>

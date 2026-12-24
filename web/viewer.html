@@ -1,0 +1,42 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width"><title>PaoRender model viewer</title>
+<script type=importmap>{"imports":{"three":"/three/three.module.js","three/addons/":"/three/addons/"}}</script>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#0d1015;color:#e4e8ee;font:15px/1.5 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:10px 16px}h1{font-size:17px;margin:0 auto 0 0}select,.b{font:inherit;padding:6px 10px;background:#1a1f28;color:inherit;border:1px solid #364050;border-radius:6px;cursor:pointer}
+label{display:flex;gap:6px;align-items:center}.b:focus-within,select:focus-visible{outline:2px solid #7ab0ff}input[type=file]{position:absolute;opacity:0;width:1px}
+#v{flex:1;min-height:0;position:relative}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}#v.drop{outline:3px dashed #7ab0ff;outline-offset:-8px}
+#s{padding:8px 16px;color:#a3adba;font-variant-numeric:tabular-nums;min-height:40px}
+</style><header><h1>Model viewer, drawn by the CPU</h1><label class=b>Open a .glb file<input type=file id=f accept=".glb,.gltf"></label>
+<label>Example <select id=e><option value=WaterBottle>Water bottle</option><option value=BoomBox>Radio</option><option value=Fox>Animated fox</option></select></label><label><input type=checkbox id=t>Turn</label></header>
+<div id=v><canvas id=c aria-label="3D model"></canvas></div><div id=s role=status>Loading…</div>
+<script type=module>
+import * as THREE from 'three'; import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'; import { RGBELoader } from 'three/addons/loaders/RGBELoader.js'; import { OrbitControls } from 'three/addons/controls/OrbitControls.js'; import { PaoRenderer } from '/lib/paorender.js';
+const $ = i => document.getElementById(i), say = m => { $('s').textContent = m; };
+try {
+  const r = await PaoRenderer.create({ canvas: $('c') }); r.toneMapping = THREE.ACESFilmicToneMapping; r.targetMs = 20;
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, .1, 100), controls = new OrbitControls(camera, $('c')); controls.enableDamping = true; camera.position.set(2.6, 1.6, 3.4); controls.target.set(0, .8, 0);
+  const env = await new RGBELoader().loadAsync('./assets/studio.hdr'); env.mapping = THREE.EquirectangularReflectionMapping; scene.environment = env; scene.background = new THREE.Color(0x2a3038);
+  const ground = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, .1, 96), new THREE.MeshStandardMaterial({ color: 0x8f949c, roughness: .5 })); ground.position.y = -.05; ground.receiveShadow = true;
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(3, 6, 2); sun.castShadow = true; Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: .5, far: 14 }); sun.shadow.normalBias = .02; sun.shadow.mapSize.set(1024, 1024); scene.add(ground, sun);
+  let model, mixer, note = '';
+  const show = async (load, name) => {
+    say(`Loading ${name}…`);
+    try {
+      const g = await load; if (model) scene.remove(model); model = new THREE.Group(); const o = g.scene, box = new THREE.Box3().setFromObject(o), size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3()), k = 1.8 / Math.max(size.x, size.y, size.z);
+      o.position.sub(new THREE.Vector3(mid.x, box.min.y, mid.z)); model.scale.setScalar(k); model.add(o); model.traverse(o => { o.castShadow = o.receiveShadow = true; }); scene.add(model);
+      controls.target.set(0, size.y * k / 2, 0); mixer = g.animations.length ? new THREE.AnimationMixer(o) : null; if (mixer) mixer.clipAction(g.animations[0]).play(); note = name;
+    } catch (e) { say(`Could not open ${name}: ${e.message}`); note = ''; }
+  };
+  const loader = new GLTFLoader(), example = () => show(loader.loadAsync(`./assets/${$('e').value}.glb`), $('e').selectedOptions[0].text), open = async f => { if (f) show(loader.parseAsync(await f.arrayBuffer(), ''), f.name); };
+  $('e').onchange = example; $('f').onchange = () => open($('f').files[0]); const v = $('v');
+  v.ondragover = e => { e.preventDefault(); v.classList.add('drop'); }; v.ondragleave = () => v.classList.remove('drop'); v.ondrop = e => { e.preventDefault(); v.classList.remove('drop'); open(e.dataTransfer.files[0]); };
+  const fit = () => { const w = v.clientWidth, h = v.clientHeight, k = Math.min(1, Math.sqrt(1280 * 720 / (w * h))); r.setSize(Math.round(w * k), Math.round(h * k), false); camera.aspect = w / h; camera.updateProjectionMatrix(); }; new ResizeObserver(fit).observe(v); fit();
+  await example(); const clock = new THREE.Clock(); let shown = 0;
+  const frame = async now => {
+    const dt = Math.min(.1, clock.getDelta()); mixer?.update(dt); if ($('t').checked && model) model.rotation.y += dt * .6; controls.update();
+    try { await r.render(scene, camera); } catch (e) { return say('Rendering stopped: ' + e.message); }
+    const i = r.info; if (note && now - shown > 250) { shown = now; say(i.asleep ? `${note}: resting, nothing changed. ${i.triangles.toLocaleString('en')} triangles` : `${note}: ${i.total.toFixed(1)} ms per frame, ${(i.blocksDrawn / i.blocks * 100).toFixed(0)}% of the picture redrawn, ${Math.round((i.scale ?? 1) * 100)}% resolution`); }
+    requestAnimationFrame(frame);
+  }; requestAnimationFrame(frame);
+} catch (e) { say('Could not start: ' + e.message); }
+</script></html>

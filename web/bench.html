@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>bench</title><script type=importmap>{"imports":{"three":"/three/three.module.js","three/addons/":"/three/addons/"}}</script>
+<script type=module>
+import * as THREE from 'three'; import { PaoRenderer } from '/lib/paorender.js'; import { scenes } from './scenes.js';
+const W = 1280, H = 720, med = a => [...a].sort((x, y) => x - y)[a.length >> 1], p95 = a => [...a].sort((x, y) => x - y)[a.length * .95 | 0];
+const gl = () => { const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.shadowMap.enabled = true; r.setPixelRatio(1); r.setSize(W, H, false); return r; };
+const loop = async (sc, n, draw) => { const t = []; for (let i = -15; i < n; i++) { sc.update(5 + i / 30); const a = performance.now(); await draw(); if (i >= 0) t.push(performance.now() - a); if (i % 10 === 0) await new Promise(r => setTimeout(r)); } return { median: med(t), p95: p95(t) }; };
+window.gpuName = () => { const c = document.createElement('canvas').getContext('webgl2'); if (!c) return null; const e = c.getExtension('WEBGL_debug_renderer_info'); return c.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : c.RENDERER); };
+window.benchGL = async (name, n) => { const r = gl(), g = r.getContext(), px = new Uint8Array(4), sc = await scenes[name].make(); r.toneMapping = sc.toneMapping ?? 0; const o = await loop(sc, n, () => { r.render(sc.scene, sc.camera); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); }); r.dispose(); r.forceContextLoss(); return o; };
+window.benchCPU = async (name, n, opt = {}, threads) => { const r = await PaoRenderer.create({ threads }); r.setSize(W, H, false); Object.assign(r, opt); const sc = await scenes[name].make(); r.toneMapping = sc.toneMapping ?? 0; const S = { samples: 0, covered: 0, tilesDrawn: 0, tiles: 0, blocksDrawn: 0, blocks: 0, core: 0, setup: 0, present: 0 }; const o = await loop(sc, n, async () => { await r.render(sc.scene, sc.camera); for (const k in S) S[k] += r.info[k]; }); r.dispose(); for (const k in S) S[k] /= n + 15; return { ...o, ...S, triangles: r.info.triangles }; };
+window.quality = async (name, opt = {}, times = [5, 6.5, 8]) => {
+  const c = await PaoRenderer.create(); c.setSize(W, H, false); Object.assign(c, opt); const g = gl(), sc = await scenes[name].make(), out = []; c.toneMapping = g.toneMapping = sc.toneMapping ?? 0;
+  for (const t of times) {
+    sc.update(t); g.render(sc.scene, sc.camera); await c.render(sc.scene, sc.camera);
+    const A = new Uint8Array(W * H * 4), x = g.getContext(); x.readPixels(0, 0, W, H, x.RGBA, x.UNSIGNED_BYTE, A); const B = c.ctx.getImageData(0, 0, W, H).data;
+    let se = 0, off = 0; for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { let m = 0; for (let k = 0; k < 3; k++) { const d = A[((H - 1 - y) * W + i) * 4 + k] - B[(y * W + i) * 4 + k]; se += d * d; m = Math.max(m, Math.abs(d)); } if (m > 8) off++; }
+    out.push({ psnr: 10 * Math.log10(65025 / (se / (W * H * 3))), off: off / (W * H) * 100 });
+  }
+  const last = { gl: g.domElement.toDataURL(), cpu: c.domElement.toDataURL() }; c.debug = true; await c.render(sc.scene, sc.camera); last.debug = c.domElement.toDataURL();
+  c.dispose(); g.dispose(); g.forceContextLoss(); return { psnr: Math.min(...out.map(o => o.psnr)), off: Math.max(...out.map(o => o.off)), last };
+};
+window.ready = true;
+</script>

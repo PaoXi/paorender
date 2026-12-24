@@ -1,0 +1,20 @@
+// Proves reuse is lossless: with a still camera, frames built by skipping unchanged blocks must equal full redraws, bit for bit.
+import p from 'puppeteer-core'; import { serve } from '../server.js';
+const s = await serve(8434), b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] }), g = await b.newPage(); g.on('pageerror', e => console.log('ERR', e.message));
+await g.goto('http://localhost:8434/bench.html'); await g.waitForFunction('window.ready');
+const bad = await g.evaluate(async () => {
+  const { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), out = {};
+  for (const n of Object.keys(scenes)) {
+    const a = await PaoRenderer.create({ threads: 4 }), c = await PaoRenderer.create({ threads: 4 }); a.setSize(1280, 720, false); c.setSize(1280, 720, false); c.reuse = false;
+    const sc = await scenes[n].make(); a.toneMapping = c.toneMapping = sc.toneMapping ?? 0; sc.update(5); let cam = sc.camera.clone(); let worst = 0, blocks = 0, sharp = -1;
+    for (let i = 0; i < 24; i++) {
+      if (i < 12) sc.update(5 + i / 30);                    // things move, then rest
+      if (i >= 4 && i < 8) cam.position.x += .05; cam.updateMatrixWorld();   // brief camera move in the middle
+      await a.render(sc.scene, cam); await c.render(sc.scene, cam); blocks += a.info.blocksDrawn;
+      const A = a.ctx.getImageData(0, 0, 1280, 720).data, C = c.ctx.getImageData(0, 0, 1280, 720).data; let d = 0; for (let k = 0; k < A.length; k++) if (A[k] !== C[k]) d++;
+      if (i < 4) worst = Math.max(worst, d); if (d === 0 && i > 8 && sharp < 0) sharp = i - 7; if (d && i > 8) sharp = -1;
+    }
+    out[n] = { wrongBytes: worst, framesToSettle: sharp, asleepAtEnd: a.info.asleep }; a.dispose(); c.dispose();
+  }
+  return out;
+}); console.log(bad); await b.close(); s.close();
