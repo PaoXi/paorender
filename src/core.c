@@ -53,7 +53,7 @@ typedef struct {
 typedef struct { u32 first, count, draw, slot; } Job;
 typedef struct { u32 next, n, e[30]; } Chunk;
 typedef struct { u64 key; u32 n, pad; } Kept;
-typedef struct { u32 w, h, levels, clamp, bytes, off[15]; } Tex;   // bytes: 1 = RGBA8 data map, 0 = RGBA16 linear colour
+typedef struct { u32 w, h, levels, clamp, bytes, off[15]; } Tex;   // bytes: 1 = RGBA8 data map, 0 = linear colour, 15 bits per channel
 typedef struct { u32 levels; f32 maxmip; u32 ptr[16], size[16]; } Env;  // octahedral maps, float RGBA, 1 texel border
 
 static Frame F;
@@ -226,6 +226,7 @@ INL int span(TileCtx *c, const Tri *t, u32 id, int x, int y, int full) {   // ti
   int o = AT(x, y); f32 fy = c->oy + y + .5f;
   v4 px = add(S(c->ox + x + .5f), wasm_f32x4_const(0,1,2,3)), z = depth4(t, px, fy), old = wasm_v128_load(c->iw + o);
   v4 oid = wasm_v128_load(c->id + o), nid = wasm_u32x4_splat(id), m = wasm_v128_or(wasm_f32x4_gt(z, old), wasm_v128_and(wasm_f32x4_eq(z, old), wasm_u32x4_gt(nid, oid)));
+  if (!wasm_v128_any_true(m)) return 0;
   if (!full) m = wasm_v128_and(m, inside(t, px, fy));
   if (!wasm_v128_any_true(m)) return 0;
   if (t->group >> 31) { m = wasm_v128_and(m, solid4(c->shadow, t, px, S(fy))); if (!wasm_v128_any_true(m)) return 0; }
@@ -363,7 +364,7 @@ INL v4 bilin(const Tex *t, int l, f32 u, f32 v) {
   c = add(c, mul(X, sub(texel(t, p, yi*w + xj), c))); e = add(e, mul(X, sub(texel(t, p, yj*w + xj), e)));
   return add(c, mul(S(y), sub(e, c)));
 }
-INL f32 tscale(const Tex *t) { return t->bytes ? 1.f/255.f : 1.f/65535.f; }
+INL f32 tscale(const Tex *t) { return t->bytes ? 1.f/255.f : 1.f/32767.f; }
 INL v4 texlod(const Tex *t, f32 u, f32 v, f32 lod) {
   f32 mx = t->levels - 1; v4 r;
   if (!(lod > 0)) r = bilin(t, 0, u, v);
@@ -411,19 +412,26 @@ INL void bilin4(const Tex *t, int l, v4 u, v4 v, v4 *r) {
 #define DOWN(a, N) a = wasm_i32x4_sub(a, wasm_v128_and(N, wasm_i32x4_ge(a, N)))
     UP(xi, W); UP(yi, H); DOWN(xi, W); DOWN(yi, H); DOWN(xj, W); DOWN(yj, H);
   }
-  yi = wasm_i32x4_mul(yi, W); yj = wasm_i32x4_mul(yj, W); u32 p = t->off[l];
-  v4 a = wasm_i32x4_add(yi, xi), b = wasm_i32x4_add(yi, xj), c = wasm_i32x4_add(yj, xi), d = wasm_i32x4_add(yj, xj);
-#define ONE(k) { v4 X = wasm_i32x4_shuffle(x, x, k, k, k, k), A = texel(t, p, wasm_i32x4_extract_lane(a, k)), C = texel(t, p, wasm_i32x4_extract_lane(c, k)); \
-    A = add(A, mul(X, sub(texel(t, p, wasm_i32x4_extract_lane(b, k)), A))); C = add(C, mul(X, sub(texel(t, p, wasm_i32x4_extract_lane(d, k)), C))); \
-    r[k] = add(A, mul(wasm_i32x4_shuffle(y, y, k, k, k, k), sub(C, A))); }
+  yi = wasm_i32x4_mul(yi, W); yj = wasm_i32x4_mul(yj, W); u32 p = t->off[l]; int wrap = wasm_v128_any_true(wasm_i32x4_ne(xj, wasm_i32x4_add(xi, one)));
+  v4 a = wasm_i32x4_add(yi, xi), b = wasm_i32x4_add(yi, xj), c = wasm_i32x4_add(yj, xi), d = wasm_i32x4_add(yj, xj), q = wasm_i32x4_trunc_sat_f32x4(mul(x, S(32767))), g = wasm_i32x4_trunc_sat_f32x4(mul(y, S(32767)));
+  q = wasm_v128_or(q, wasm_i32x4_shl(q, 16)); g = wasm_v128_or(g, wasm_i32x4_shl(g, 16));
+#define LERP(A, B, f) wasm_i16x8_add(A, wasm_i16x8_q15mulr_sat(wasm_i16x8_sub(B, A), f))
+#define ONE(k) { u32 ia = wasm_i32x4_extract_lane(a, k), ic = wasm_i32x4_extract_lane(c, k); v4 A, C; \
+    if (t->bytes) { A = wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(wrap ? wasm_v128_load32_lane((u32 *)p + wasm_i32x4_extract_lane(b, k), wasm_v128_load32_zero((u32 *)p + ia), 1) : wasm_v128_load64_zero((u32 *)p + ia)), 7); \
+                    C = wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(wrap ? wasm_v128_load32_lane((u32 *)p + wasm_i32x4_extract_lane(d, k), wasm_v128_load32_zero((u32 *)p + ic), 1) : wasm_v128_load64_zero((u32 *)p + ic)), 7); } \
+    else if (wrap) { A = wasm_v128_load64_lane((u64 *)p + wasm_i32x4_extract_lane(b, k), wasm_v128_load64_zero((u64 *)p + ia), 1); C = wasm_v128_load64_lane((u64 *)p + wasm_i32x4_extract_lane(d, k), wasm_v128_load64_zero((u64 *)p + ic), 1); } \
+    else { A = wasm_v128_load((u64 *)p + ia); C = wasm_v128_load((u64 *)p + ic); } \
+    A = LERP(A, C, wasm_i32x4_shuffle(g, g, k, k, k, k)); C = wasm_i64x2_shuffle(A, A, 1, 0); r[k] = LERP(A, C, wasm_i32x4_shuffle(q, q, k, k, k, k)); }   // rgba in the low half
   ONE(0) ONE(1) ONE(2) ONE(3)
 #undef ONE
 }
-INL void tex4(const Tex *t, v4 u, v4 v, f32 lod, v4 *r) {
-  f32 mx = t->levels - 1; int l = lod > 0 ? (int)fmn(lod, mx) : 0; f32 f = lod > 0 && lod < mx ? lod - l : 0;
+INL void tex4(const Tex *t, v4 u, v4 v, f32 lod, v4 *o) {   // rrrr gggg bbbb aaaa
+  f32 mx = t->levels - 1; int l = lod > 0 ? (int)fmn(lod, mx) : 0; f32 f = lod > 0 && lod < mx ? lod - l : 0; v4 r[4], k = S(t->bytes ? 1.f/32640.f : 1.f/32767.f);
   bilin4(t, l, u, v, r);
-  if (f > .004f) { v4 q[4]; bilin4(t, l + 1, u, v, q); for (int i = 0; i < 4; i++) r[i] = add(r[i], mul(S(f), sub(q[i], r[i]))); }
-  for (int i = 0; i < 4; i++) r[i] = mul(r[i], S(tscale(t)));
+  if (f > .004f) { v4 q[4], g = wasm_i16x8_splat((int)(f*32767)); bilin4(t, l + 1, u, v, q); for (int i = 0; i < 4; i++) r[i] = LERP(r[i], q[i], g); }
+  v4 a = wasm_i16x8_shuffle(r[0], r[1], 0, 8, 1, 9, 2, 10, 3, 11), b = wasm_i16x8_shuffle(r[2], r[3], 0, 8, 1, 9, 2, 10, 3, 11), rg = wasm_i32x4_shuffle(a, b, 0, 4, 1, 5), ba = wasm_i32x4_shuffle(a, b, 2, 6, 3, 7);
+  o[0] = mul(wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(rg)), k); o[1] = mul(wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(rg)), k);
+  o[2] = mul(wasm_f32x4_convert_i32x4(wasm_i32x4_extend_low_i16x8(ba)), k); o[3] = mul(wasm_f32x4_convert_i32x4(wasm_i32x4_extend_high_i16x8(ba)), k);
 }
 typedef struct { v4 u, v, ux, uy, vx, vy, e1u, e1v, e2u, e2v; } UV;     // coordinates, screen derivatives, triangle edges
 INL void uv4(const u32 *id, int same, const Plane *pl, v4 px, v4 py, UV *o) {
@@ -442,10 +450,10 @@ INL void uv4(const u32 *id, int same, const Plane *pl, v4 px, v4 py, UV *o) {
 }
 // rgba of up to 4 different textures (0 = white). coh: the 4 pixels are neighbours, so they may share a mip level.
 INL void fetch4(const u32 *tx, const UV *q, v4 *out, int coh) {
-  if (coh && same4(tx)) {
+  if (coh > 0 && same4(tx)) {
     const Tex *t = (Tex *)tx[0]; v4 tw = S(t->w), th = S(t->h), a = mul(tw, q->ux), b = mul(th, q->vx), e = mul(tw, q->uy), g = mul(th, q->vy);
     v4 rho = vmax(add(mul(a, a), mul(b, b)), add(mul(e, e), mul(g, g))); f32 lo = hmin(rho), hi = hmax(rho);
-    if (hi < lo*1.3f || hi <= 1) { f32 m = .5f*(lo + hi); tex4(t, q->u, q->v, m > 1 ? .5f*log2a(m) : 0, out); transpose(out); return; }
+    if (hi < lo*1.3f || hi <= 1) { f32 m = .5f*(lo + hi); tex4(t, q->u, q->v, m > 1 ? .5f*log2a(m) : 0, out); return; }
   }
   f32 u[4], v[4], ux[4], uy[4], vx[4], vy[4];
   wasm_v128_store(u, q->u); wasm_v128_store(v, q->v); wasm_v128_store(ux, q->ux); wasm_v128_store(uy, q->uy); wasm_v128_store(vx, q->vx); wasm_v128_store(vy, q->vy);
@@ -557,7 +565,7 @@ static __attribute__((noinline)) void shade4(TileCtx *c, const u32 *id, v4 px, v
   u32 maps = ANY(tN) | ANY(tR) | ANY(tM) | ANY(tO) | ANY(tE); UV uv; v4 Nv[3] = { N[0], N[1], N[2] };
   if (maps | ANY(tB)) uv4(id, same, &pl, px, py, &uv);
   v4 metal = DF(metal), ro = DF(rough), ao = S(1), emi[3] = { DF(emi[0]), DF(emi[1]), DF(emi[2]) }, *base = o->b, F0[3], D[3], Di[3], Sp[3];
-  albedo4(id, same, &uv, base, coh);
+  if (coh < 0) { for (int k = 0; k < 3; k++) base[k] = DF(col[k]); base[3] = DF(opacity); } else albedo4(id, same, &uv, base, coh);   // block corners: the caller applies the texture; metals with a texture never get here
   if (maps) {
     v4 q[4]; const u32 *have = 0;
 #define NEED(t) if (!have || have[0] != t[0] || have[1] != t[1] || have[2] != t[2] || have[3] != t[3]) { fetch4(t, &uv, q, coh); have = t; }
@@ -739,7 +747,7 @@ static int interp_block(TileCtx *c, int x, int y, int n) {
   }
   // 3. shade the corners
   f32 X = c->ox + x + .5f, Y = c->oy + y + .5f; Lit l; v4 cc[3];
-  shade4(c, k, wasm_f32x4_make(X, X+e, X, X+e), wasm_f32x4_make(Y, Y, Y+e, Y+e), &l, c->bb[c->curb], 0); c->samples += 4;
+  shade4(c, k, wasm_f32x4_make(X, X+e, X, X+e), wasm_f32x4_make(Y, Y, Y+e, Y+e), &l, c->bb[c->curb], -1); c->samples += 4;
   if (l.smix) return -1;                                // a shadow edge crosses this block
   // 4. lighting smooth enough? contrast in display space, and normal spread vs. highlight width
   const Draw *d = drawOf(k[0]); f32 thr = c->thr;
@@ -750,7 +758,17 @@ static int interp_block(TileCtx *c, int x, int y, int n) {
   }
   int tex = d->tex; Plane pl; UV uv;
   if (!tex) for (int q = 0; q < 3; q++) l.s[q] = add(l.s[q], mul(l.d[q], S(d->col[q])));
-  else if (one) planes(&pl, k, 1);
+  f32 lod[4], su = 0, sv = 0, ux = 0, uy = 0, vx = 0, vy = 0; const Tri *tr = TRI(k[0]); int line = tex && one;
+  if (line) {                                           // u/w, v/w and 1/w are linear on screen; the mip level nearly so
+    const Vert *a = VERTS + tr->v[0], *b = VERTS + tr->v[1], *g = VERTS + tr->v[2]; const Tex *t = (Tex *)tex;
+    f32 e1u = b->u - a->u, e2u = g->u - a->u, e1v = b->v - a->v, e2v = g->v - a->v;
+    su = a->u*tr->iw0; ux = a->u*tr->iwA + tr->q1A*e1u + tr->q2A*e2u; uy = a->u*tr->iwB + tr->q1B*e1u + tr->q2B*e2u;
+    sv = a->v*tr->iw0; vx = a->v*tr->iwA + tr->q1A*e1v + tr->q2A*e2v; vy = a->v*tr->iwB + tr->q1B*e1v + tr->q2B*e2v;
+    v4 dx = sub(wasm_f32x4_make(X, X+e, X, X+e), S(tr->x0)), dy = sub(wasm_f32x4_make(Y, Y, Y+e, Y+e), S(tr->y0)), w = dvd(S(1), add(S(tr->iw0), add(mul(dx, S(tr->iwA)), mul(dy, S(tr->iwB)))));
+    v4 U = mul(w, add(S(su), add(mul(dx, S(ux)), mul(dy, S(uy))))), V = mul(w, add(S(sv), add(mul(dx, S(vx)), mul(dy, S(vy))))), tw = mul(w, S(t->w)), th = mul(w, S(t->h));
+    v4 p = mul(tw, sub(S(ux), mul(U, S(tr->iwA)))), q = mul(th, sub(S(vx), mul(V, S(tr->iwA)))), m = mul(tw, sub(S(uy), mul(U, S(tr->iwB)))), n4 = mul(th, sub(S(vy), mul(V, S(tr->iwB))));
+    wasm_v128_store(lod, vmax(add(mul(p, p), mul(q, q)), add(mul(m, m), mul(n4, n4)))); for (int q = 0; q < 4; q++) lod[q] = lod[q] > 1 ? .5f*log2a(lod[q]) : 0;
+  }
   f32 s[3][4], dd[3][4]; for (int q = 0; q < 3; q++) { wasm_v128_store(s[q], l.s[q]); wasm_v128_store(dd[q], l.d[q]); }
   for (int j = 0; j < n; j++) {
     f32 t = j*inv; u32 *dst = c->src + (y + j)*TILE + x;
@@ -759,8 +777,15 @@ static int interp_block(TileCtx *c, int x, int y, int n) {
       for (int q = 0; q < 3; q++) { f32 a = s[q][0] + t*(s[q][2]-s[q][0]), b = s[q][1] + t*(s[q][3]-s[q][1]); cc[q] = add(S(a), mul(f, S(b-a))); }
       col[3] = S(d->opacity);
       if (tex) {
-        const u32 *ip = id + j*ST + i; int sm = one || same4(ip); if (!one) planes(&pl, ip, sm);
-        uv4(ip, sm, &pl, add(S(X + i), fx0), S(Y + j), &uv); albedo4(ip, sm, &uv, col, 1);
+        if (line) {
+          v4 dx = sub(add(S(X + i), fx0), S(tr->x0)), w, *o = col; f32 dy = Y + j - tr->y0, h = (i + 1.5f)*inv; w = dvd(S(1), add(S(tr->iw0 + dy*tr->iwB), mul(dx, S(tr->iwA))));
+          f32 l0 = lod[0] + t*(lod[2] - lod[0]), l1 = lod[1] + t*(lod[3] - lod[1]);
+          tex4((Tex *)tex, mul(w, add(S(su + dy*uy), mul(dx, S(ux)))), mul(w, add(S(sv + dy*vy), mul(dx, S(vx)))), l0 + h*(l1 - l0), o);
+          for (int q = 0; q < 3; q++) col[q] = mul(col[q], S(d->col[q]));
+          col[3] = mul(col[3], S(d->opacity));
+        } else {
+        const u32 *ip = id + j*ST + i; int sm = same4(ip); planes(&pl, ip, sm);
+        uv4(ip, sm, &pl, add(S(X + i), fx0), S(Y + j), &uv); albedo4(ip, sm, &uv, col, 1); }
         for (int q = 0; q < 3; q++) { f32 a = dd[q][0] + t*(dd[q][2]-dd[q][0]), b = dd[q][1] + t*(dd[q][3]-dd[q][1]); cc[q] = add(cc[q], mul(col[q], add(S(a), mul(f, S(b-a))))); }
       }
       put(dst + i, pack(cc, col[3]), n == 8 ? 0 : 1);
@@ -873,7 +898,18 @@ static void backdrop(TileCtx *c, u64 mask) {            // environment map as ba
     for (int j = y - 1; j < y + 9 && !open; j++) for (int i = x - 1; i < x + 9; i++) if (!c->id[AT(i, j)]) { open = 1; break; }
     if (open) for (int j = y; j < y + 8; j++) for (int i = x; i < x + 8; i += 4) {
       v4 px = add(S(c->ox + i + .5f), wasm_f32x4_const(0,1,2,3)), d[3] = { mul(add(sub(mul(px, S(2.f/w->W)), S(1)), S(w->p02)), S(1.f/w->p00)), S((1.f - (c->oy + j + .5f)*2.f/w->H + w->p12)/w->p11), S(-1) }, r[3], U, W, o[4];
-      toworld(d, r); octa(r[0], r[1], r[2], &U, &W); f32 u[4], v[4]; wasm_v128_store(u, U); wasm_v128_store(v, W);
+      toworld(d, r); octa(r[0], r[1], r[2], &U, &W);
+      if (e->levels == 2) {                             // already in display colours
+        int N = e->size[0], R = N + 2; U = add(mul(U, S(N)), S(.5f)); W = add(mul(W, S(N)), S(.5f)); v4 ui = wasm_i32x4_trunc_sat_f32x4(U), wi = wasm_i32x4_trunc_sat_f32x4(W);
+        v4 at = wasm_i32x4_add(wasm_i32x4_mul(wi, wasm_i32x4_splat(R)), ui), fx = wasm_i32x4_trunc_sat_f32x4(mul(sub(U, wasm_f32x4_convert_i32x4(ui)), S(32767))), fy = wasm_i32x4_trunc_sat_f32x4(mul(sub(W, wasm_f32x4_convert_i32x4(wi)), S(32767))), p[4];
+        fx = wasm_v128_or(fx, wasm_i32x4_shl(fx, 16)); fy = wasm_v128_or(fy, wasm_i32x4_shl(fy, 16));
+#define SKY(k) { const u32 *m = (u32 *)e->ptr[0] + wasm_i32x4_extract_lane(at, k); v4 A = wasm_i16x8_shl(wasm_u16x8_load8x8(m), 7), C = wasm_i16x8_shl(wasm_u16x8_load8x8(m + R), 7); \
+          A = LERP(A, C, wasm_i32x4_shuffle(fy, fy, k, k, k, k)); C = wasm_i64x2_shuffle(A, A, 1, 0); p[k] = LERP(A, C, wasm_i32x4_shuffle(fx, fx, k, k, k, k)); }
+        SKY(0) SKY(1) SKY(2) SKY(3)
+        v4 half = wasm_i16x8_splat(64), a = wasm_i16x8_shr(wasm_i16x8_add(wasm_i64x2_shuffle(p[0], p[1], 0, 2), half), 7), g = wasm_i16x8_shr(wasm_i16x8_add(wasm_i64x2_shuffle(p[2], p[3], 0, 2), half), 7);
+        wasm_v128_store(c->dst + j*TILE + i, wasm_u8x16_narrow_i16x8(a, g)); continue;
+      }
+      f32 u[4], v[4]; wasm_v128_store(u, U); wasm_v128_store(v, W);
       for (int k = 0; k < 4; k++) o[k] = octfetch(e->ptr[0], e->size[0], u[k], v[k]);
       transpose(o); for (int k = 0; k < 3; k++) o[k] = mul(o[k], S(F.bgint)); wasm_v128_store(c->dst + j*TILE + i, pack(o, S(1)));
     }
@@ -939,7 +975,7 @@ static u64 layer(TileCtx *c, u64 mask, const u32 *list, u32 n, int opaque, u32 s
   Block *B = (Block *)F.bbb + (c->oy / TILE * F.v[0].tx + c->ox / TILE)*64; unsigned char *lowq = (unsigned char *)F.lowq + (B - (Block *)F.bbb)/64;
   c->opaque = opaque; int edges = F.aa && detect(c, mask);
   if (edges) sample_raster(c, list, n);
-  if (opaque) { if (!F.aa) __builtin_memset(c->em, 0, sizeof c->em); mask = changed(c, mask, sky, B); if (F.bgenv) backdrop(c, mask); }
+  if (opaque) { if (!F.aa) __builtin_memset(c->em, 0, sizeof c->em); if (F.still) mask = changed(c, mask, sky, B); else __builtin_memset(c->want, 255, sizeof c->want); if (F.bgenv) backdrop(c, mask); }
   for (u64 q = mask; q; q &= q - 1) {
     int b = __builtin_ctzll(q), x = (b & 7)*8, y = (b >> 3)*8, focus = F.still, cov = 0; u32 last = 0, was = B[b].mode, mode = 0; c->curb = b;
     for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i += 4) {
@@ -1085,7 +1121,7 @@ __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
 #define EXPORT(n) __attribute__((export_name(#n)))
 EXPORT(tex_level0) void tex_level0(u32 dst, const unsigned char *src, u32 n, const f32 *lut, u32 bytes) {
   if (bytes) { __builtin_memcpy((void *)dst, src, n*4); return; }
-  unsigned short *d = (unsigned short *)dst; for (u32 i = 0; i < n*4; i++) d[i] = (unsigned short)(((i & 3) == 3 || !lut ? src[i]*(1.f/255.f) : lut[src[i]])*65535.f + .5f);
+  unsigned short *d = (unsigned short *)dst; for (u32 i = 0; i < n*4; i++) d[i] = (unsigned short)(((i & 3) == 3 || !lut ? src[i]*(1.f/255.f) : lut[src[i]])*32767.f + .5f);
 }
 EXPORT(tex_mip) void tex_mip(u32 dst, u32 src, int w, int h, u32 bytes) {
   int W = w > 1 ? w/2 : 1, H = h > 1 ? h/2 : 1;
@@ -1094,6 +1130,10 @@ EXPORT(tex_mip) void tex_mip(u32 dst, u32 src, int w, int h, u32 bytes) {
 #define AVG(T) ((T *)dst)[o] = (((T *)src)[a] + ((T *)src)[b] + ((T *)src)[c] + ((T *)src)[d] + 2) >> 2
     if (bytes) AVG(unsigned char); else AVG(unsigned short);
   }
+}
+// Background map in final display colours, so that the sky needs no tone mapping per pixel
+EXPORT(oct_cook) void oct_cook(u32 *d, const f32 *s, u32 n) {
+  for (u32 i = 0; i + 4 <= n; i += 4) { v4 o[4]; for (int k = 0; k < 4; k++) o[k] = wasm_v128_load(s + (i + k)*4); transpose(o); for (int k = 0; k < 3; k++) o[k] = mul(o[k], S(F.bgint)); wasm_v128_store(d + i, pack(o, S(1))); }
 }
 EXPORT(oct_border) void oct_border(f32 *p, int N) {
   int w = N + 2;

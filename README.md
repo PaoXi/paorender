@@ -62,6 +62,11 @@ How much is redrawn, 1280x720, still camera (`node bench/attention.js`):
 
 What is left over the minimum is mostly surfaces that turn but look the same, such as a spinning ball: that can only be known after lighting them.
 
+## Tried and dropped
+- **Carrying colours along while the camera moves** (reprojecting the last frame, with some blocks lit again to check the guesses). Up to a third of the pixels needed no light, but finding a pixel in the last frame costs about as much as drawing it, because smooth areas are already lit from 4 points per block. Even when every guess was trusted, CPU use was between 9% worse and 3% better, and the picture was visibly worse.
+- **Testing a pixel's 17 shadow samples exactly** before lighting it again: slower than lighting it.
+- **Redrawing the shadow map by 8x8 blocks:** the bookkeeping cost as much as it saved.
+
 ## Related work
 Skipping unchanged tiles by hashing their input is known from GPU hardware research: [Rendering Elimination](https://arxiv.org/abs/1807.09449) (Anglada et al., 2018). [@tinypoly/cpu-renderer](https://github.com/tinypoly/cpu-renderer) also renders three.js scenes on the CPU, progressively. We found no other three.js renderer that combines a WebAssembly SIMD rasteriser with redrawing only changed pixels, but the search was not exhaustive.
 
@@ -79,7 +84,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build, `node bench/auto.js` automatic resolution, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` automatic resolution, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).
