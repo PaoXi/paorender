@@ -21,7 +21,7 @@
     "bench": "node bench/run.js"
   },
   "peerDependencies": {
-    "three": "^0.170.0"
+    "three": ">=0.152.0"
   },
   "devDependencies": {
     "puppeteer-core": "^26.3.0",

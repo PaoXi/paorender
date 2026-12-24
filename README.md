@@ -103,6 +103,20 @@ Skipping unchanged tiles by hashing their input is known from GPU hardware resea
 - Directional, point, ambient and hemisphere lights; shadows from one directional light (PCFShadowMap)
 - 4x antialiasing; tone mapping: Linear, Reinhard, ACES, Neutral
 
+## three.js versions
+r152 and newer; tested up to r188. three.js changed how it draws light, soft shadows and reflections in r181, r182, r186, r187 and r188, so PaoRender looks at `THREE.REVISION` and draws the way that version's `WebGLRenderer` does. Match against WebGL (PSNR in dB, higher is closer; above about 40 is hard to see):
+
+| | simple | gallery | product | glass | fox | bottle | leaves | dense |
+|---|---|---|---|---|---|---|---|---|
+| r152 | 49.4 | 45.7 | 44.3 | 43.7 | 46.5 | 37.2 | 33.4 | 41.3 |
+| r170 | 50.8 | 46.6 | 45.5 | 44.5 | 43.1 | 38.4 | 33.9 | 42.6 |
+| r181 | 50.8 | 46.6 | 45.4 | 44.5 | 42.8 | 37.4 | 33.9 | 42.6 |
+| r182 | 50.9 | 46.6 | 45.4 | 44.5 | 49.0 | 38.6 | 33.9 | 42.7 |
+| r187 | 51.1 | 46.5 | 45.3 | 44.6 | 47.8 | 39.5 | 33.9 | 42.5 |
+| r188 | 51.4 | 46.7 | 45.7 | 45.0 | 47.8 | 39.4 | 34.8 | 42.9 |
+
+The newer lighting does more work: r188 costs 6-23% more CPU time than r170 in our scenes. A three.js version newer than r188 is drawn like r188.
+
 ## Not yet
 Custom shaders, spot lights, shadows from other or several lights, morph targets, glass refraction, clearcoat, per-map texture transforms, compressed glTF (Draco, KTX2 need their loaders and are untested), post-processing. Unsupported features log a warning.
 
@@ -110,7 +124,10 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page, `node bench/demo.js` the built demo on a host without headers.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page, `node bench/demo.js` the built demo on a host without headers, `node bench/versions.js <folder>` match against WebGL for every three.js version in a folder. `THREE_DIR=<three folder>` runs the pages, the demo build and all checks with another three.js.
+
+## Third-party data
+`lib/dfg.js` holds a small reflectance table from three.js (MIT, Copyright 2010-2026 three.js authors).
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).
