@@ -55,6 +55,8 @@ Like an eye, it spends effort where the picture changes.
 | `leaves` | 83 ms | 29 ms | 45% |
 | `dense` (700,000 triangles) | 99 ms | 37 ms | 40% (the lowest allowed) |
 
+**Start-up:** textures and environment light are prepared by all workers together, so the page stays responsive during that part. Reading image pixels still happens on the page's own thread. First frame on the simulated weak PC (`node bench/start.js`): `bottle` 0.49 s, `fox` 0.26 s, `gallery` 0.16 s, `leaves` 0.20 s, `dense` 0.30 s.
+
 **Browsers:** tested in Chromium and in Firefox 162, both on Linux. All 9 scenes come out byte for byte the same in both, at similar speed (`node bench/browsers.js`). Safari is untested.
 
 Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
@@ -99,7 +101,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/start.js` the first frames, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).

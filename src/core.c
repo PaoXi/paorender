@@ -31,7 +31,7 @@ typedef struct { // mirrored by lib/paorender.js
   u32 env, tone; f32 expo; u32 bgenv; f32 bgint, v2w[9], envint;               // 54..68 (hashed)
   View v[2];                                                                   // 69.. (screen, shadow)
   u32 samples[MAXT], covered[MAXT], tilesDrawn[MAXT], blocks[MAXT], overflow, pixels[MAXT]; // 119..
-  u32 sig, slo, shi, tkey[2], seat;                                                   // 280.. per-pixel signatures, changed shadow depths
+  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA;                                                   // 280.. per-pixel signatures, changed shadow depths
 } Frame;
 typedef struct { // 64 words, all hashed except moving
   f32 mv[12], nm[9];
@@ -1178,8 +1178,11 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
   __builtin_memcpy((u64 *)F.touched + ti*64, c->out, sizeof c->out);
 }
 
+static void asset(const u32 *a);
 __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
-  u32 i; TileCtx *c = ctxs + tid; Bins b[2]; View *v = F.v;
+  u32 i;
+  if (F.nAssets) { while ((i = __atomic_fetch_add(&F.jobA, 1, __ATOMIC_RELAXED)) < F.nAssets) asset((u32 *)F.assets + i*12); return __atomic_add_fetch(&F.done, 1, __ATOMIC_SEQ_CST) == F.nThreads; }
+  TileCtx *c = ctxs + tid; Bins b[2]; View *v = F.v;
   c->samples = c->covered = c->blocks = c->pixels = 0; F.tilesDrawn[tid] = 0;
   while ((i = __atomic_fetch_add(&F.jobV, 1, __ATOMIC_RELAXED)) < v[0].nVJ + v[1].nVJ) { int s = i >= v[0].nVJ; vertex_job(v + s, (Job *)v[s].vjobs + (s ? i - v[0].nVJ : i)); }
   barrier(0);
@@ -1199,9 +1202,10 @@ __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
 
 // ---------- asset preparation, called from the main thread ----------
 #define EXPORT(n) __attribute__((export_name(#n)))
-EXPORT(tex_level0) void tex_level0(u32 dst, const unsigned char *src, u32 n, const f32 *lut, u32 bytes) {
+static void tex_level0(u32 dst, const unsigned char *src, u32 n, const f32 *lut, u32 bytes) {
   if (bytes) { __builtin_memcpy((void *)dst, src, n*4); return; }
-  unsigned short *d = (unsigned short *)dst; for (u32 i = 0; i < n*4; i++) d[i] = (unsigned short)(((i & 3) == 3 || !lut ? src[i]*(1.f/255.f) : lut[src[i]])*32767.f + .5f);
+  unsigned short *d = (unsigned short *)dst, c[256], o[256]; for (int i = 0; i < 256; i++) { o[i] = (unsigned short)(i*(1.f/255.f)*32767.f + .5f); c[i] = lut ? (unsigned short)(lut[i]*32767.f + .5f) : o[i]; }
+  for (u32 i = 0; i < n*4; i += 4) { d[i] = c[src[i]]; d[i+1] = c[src[i+1]]; d[i+2] = c[src[i+2]]; d[i+3] = o[src[i+3]]; }
 }
 EXPORT(tex_cells) void tex_cells(Tex *t) {               // lowest and highest opacity around every 4x4 texels, for cut-outs
   for (u32 l = 0; l < t->levels; l++) {
@@ -1213,9 +1217,24 @@ EXPORT(tex_cells) void tex_cells(Tex *t) {               // lowest and highest o
     }
   }
 }
-EXPORT(tex_mip) void tex_mip(u32 dst, u32 src, int w, int h, u32 bytes) {
+static void tex_mip(u32 dst, u32 src, int w, int h, u32 bytes) {
   int W = w > 1 ? w/2 : 1, H = h > 1 ? h/2 : 1;
-  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) for (int k = 0; k < 4; k++) {
+  int even = !(w & 1) && !(h & 1);
+  if (even) for (int y = 0; y < H; y++) {               // usual case, 2x2 texels at once
+    if (bytes) {
+      const unsigned char *a = (unsigned char *)src + y*2*w*4, *b = a + w*4; unsigned char *o = (unsigned char *)dst + y*W*4; int x = 0;
+      for (; x + 2 <= W; x += 2) {
+        v4 p = wasm_v128_load(a + x*8), q = wasm_v128_load(b + x*8), l = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(p), wasm_u16x8_extend_low_u8x16(q)), m = wasm_i16x8_add(wasm_u16x8_extend_high_u8x16(p), wasm_u16x8_extend_high_u8x16(q));
+        l = wasm_u16x8_shr(wasm_i16x8_add(wasm_i16x8_add(wasm_i64x2_shuffle(l, m, 0, 2), wasm_i64x2_shuffle(l, m, 1, 3)), wasm_i16x8_splat(2)), 2); wasm_v128_store64_lane(o + x*4, wasm_u8x16_narrow_i16x8(l, l), 0);
+      }
+      for (; x < W; x++) for (int k = 0; k < 4; k++) o[x*4+k] = (a[x*8+k] + a[x*8+4+k] + b[x*8+k] + b[x*8+4+k] + 2) >> 2;
+    } else for (int x = 0; x < W; x++) {
+      v4 p = wasm_v128_load((unsigned short *)src + (y*2*w + x*2)*4), q = wasm_v128_load((unsigned short *)src + ((y*2 + 1)*w + x*2)*4);
+      p = wasm_i32x4_add(wasm_i32x4_add(wasm_u32x4_extend_low_u16x8(p), wasm_u32x4_extend_high_u16x8(p)), wasm_i32x4_add(wasm_u32x4_extend_low_u16x8(q), wasm_u32x4_extend_high_u16x8(q)));
+      p = wasm_u32x4_shr(wasm_i32x4_add(p, wasm_i32x4_splat(2)), 2); wasm_v128_store64_lane((unsigned short *)dst + (y*W + x)*4, wasm_u16x8_narrow_i32x4(p, p), 0);
+    }
+  }
+  else for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) for (int k = 0; k < 4; k++) {
     int x1 = x*2 + 1 < w ? x*2 + 1 : w - 1, y1 = y*2 + 1 < h ? y*2 + 1 : h - 1, a = (y*2*w + x*2)*4 + k, b = (y*2*w + x1)*4 + k, c = (y1*w + x*2)*4 + k, d = (y1*w + x1)*4 + k, o = (y*W + x)*4 + k;
 #define AVG(T) ((T *)dst)[o] = (((T *)src)[a] + ((T *)src)[b] + ((T *)src)[c] + ((T *)src)[d] + 2) >> 2
     if (bytes) AVG(unsigned char); else AVG(unsigned short);
@@ -1239,8 +1258,8 @@ EXPORT(oct_half) void oct_half(f32 *d, const f32 *s, int N) {   // N = destinati
   oct_border(d, N);
 }
 // gaussian blur on the sphere; taps = n * (cos t, sin t cos p, sin t sin p, weight)
-EXPORT(oct_blur) void oct_blur(f32 *d, int N, const f32 *src, int M, const f32 *taps, int n) {
-  for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+static void oct_blur(f32 *d, int N, const f32 *src, int M, const f32 *taps, int n, int y0, int y1) {
+  for (int y = y0; y < y1; y++) for (int x = 0; x < N; x++) {
     f32 a = (x + .5f)/N*2 - 1, b = (y + .5f)/N*2 - 1, h = 1 - __builtin_fabsf(a) - __builtin_fabsf(b), A = a, B = b;
     if (h < 0) { A = (1 - __builtin_fabsf(b))*(a < 0 ? -1 : 1); B = (1 - __builtin_fabsf(a))*(b < 0 ? -1 : 1); }
     f32 l = 1.f/__builtin_sqrtf(A*A + h*h + B*B), X = A*l, Y = h*l, Z = B*l, tx, ty, tz;
@@ -1254,7 +1273,34 @@ EXPORT(oct_blur) void oct_blur(f32 *d, int N, const f32 *src, int M, const f32 *
     }
     wasm_v128_store(d + ((y+1)*(N+2) + x+1)*4, sum);
   }
-  oct_border(d, N);
+}
+static double atan01(double x) {                         // 0..1
+  double add = 0; if (x > .41421356237309503) { x = (x - 1)/(x + 1); add = .78539816339744831; }
+  double q = x*x; return add + x*(1 - q*(1./3 - q*(1./5 - q*(1./7 - q*(1./9 - q*(1./11 - q*(1./13 - q*(1./15 - q/17))))))));
+}
+static double angle(double y, double x) {
+  double a = y < 0 ? -y : y, b = x < 0 ? -x : x, r = a > b ? 1.5707963267948966 - atan01(b/a) : b > 0 ? atan01(a/b) : 0;
+  if (x < 0) r = 3.1415926535897931 - r; return y < 0 ? -r : r;
+}
+static f32 half(u32 h) { u32 e = h >> 10 & 31, m = h & 1023; union { u32 u; f32 f; } v; if (!e) return (h >> 15 ? -1 : 1)*(f32)m*(1.f/16777216); v.u = (h & 0x8000) << 16 | (e == 31 ? 255 : e + 112) << 23 | m << 13; return v.f; }
+// Equirectangular image -> octahedral map, rows y0..y1. type: 0 float, 1 half, 2 bytes, 3 bytes sRGB
+static void oct_fill(f32 *out, int N, u32 src, int w, int h, int ch, int type, int flip, const f32 *lut, int y0, int y1) {
+  for (int y = y0; y < y1; y++) for (int x = 0; x < N; x++) {
+    double a = (x + .5)/N*2 - 1, b = (y + .5)/N*2 - 1, fa = __builtin_fabs(a), fb = __builtin_fabs(b), Y = 1 - fa - fb; if (Y < 0) { double A = (1 - fb)*(a < 0 ? -1 : 1), B = (1 - fa)*(b < 0 ? -1 : 1); a = A; b = B; }
+    double u = (angle(b, a)/(2*3.1415926535897931) + .5)*w - .5, v = (angle(Y, __builtin_sqrt(a*a + b*b))/3.1415926535897931 + .5)*h - .5; if (v < 0) v = 0; if (v > h - 1) v = h - 1;
+    int i = (int)__builtin_floor(u), j = (int)v, g[4]; if (j > h - 2) j = h > 1 ? h - 2 : 0; double fu = u - i, fv = v - j; int i0 = (i + w) % w, i1 = (i + 1) % w, k1 = h > 1 ? j + 1 : j, j0 = j; if (flip) { j0 = h - 1 - j0; k1 = h - 1 - k1; }
+    g[0] = (j0*w + i0)*ch; g[1] = (j0*w + i1)*ch; g[2] = (k1*w + i0)*ch; g[3] = (k1*w + i1)*ch; f32 *o = out + ((y + 1)*(N + 2) + x + 1)*4;
+    for (int k = 0; k < 3; k++) { f32 c[4]; for (int q = 0; q < 4; q++) { int e = g[q] + k; c[q] = type == 0 ? ((f32 *)src)[e] : type == 1 ? half(((unsigned short *)src)[e]) : type == 3 ? lut[((unsigned char *)src)[e]] : ((unsigned char *)src)[e]*(1.f/255.f); } o[k] = (c[0]*(1 - fu) + c[1]*fu)*(1 - fv) + (c[2]*(1 - fu) + c[3]*fu)*fv; }
+  }
+}
+// Textures and environment light are prepared by the workers too: a list of 12-word jobs instead of a frame
+static void asset(const u32 *a) {
+  if (a[0] == 1) {
+    Tex *t = (Tex *)a[1]; tex_level0(t->off[0], (unsigned char *)a[2], t->w*t->h, (f32 *)a[3], t->bytes);
+    for (u32 l = 1; l < t->levels; l++) tex_mip(t->off[l], t->off[l-1], t->w >> (l-1) ? t->w >> (l-1) : 1, t->h >> (l-1) ? t->h >> (l-1) : 1, t->bytes);
+    if (t->cell[0]) tex_cells(t);
+  } else if (a[0] == 2) oct_fill((f32 *)a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], (f32 *)a[9], a[10], a[11]);
+  else oct_blur((f32 *)a[1], a[2], (f32 *)a[3], a[4], (f32 *)a[5], a[6], a[7], a[8]);
 }
 // linear-blend skinning. bones = column-major mat4 per bone, already in mesh space
 EXPORT(skin) void skin(f32 *dp, f32 *dn, const f32 *p, const f32 *q, const unsigned short *ji, const f32 *jw, const f32 *bones, u32 n) {
