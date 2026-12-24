@@ -1,6 +1,6 @@
 // Camera moving: CPU time and picture quality for different renderer settings, against the default settings.
 // node bench/settings.js '[{"threshold":0.08},{"scale":0.9}]' [scenes] [threads]
-import p from 'puppeteer-core'; import fs from 'node:fs'; import { serve } from '../server.js';
+import p from './browser.js'; import fs from 'node:fs'; import { serve } from '../server.js';
 const ticks = root => { const kids = {}, t = {}; for (const d of fs.readdirSync('/proc')) if (/^\d+$/.test(d)) try { const f = fs.readFileSync(`/proc/${d}/stat`, 'utf8'), a = f.slice(f.lastIndexOf(')') + 2).split(' '); (kids[a[1]] ??= []).push(d); t[d] = +a[11] + +a[12]; } catch {} let n = 0; const go = q => { n += t[q] ?? 0; (kids[q] ?? []).forEach(go); }; go(String(root)); return n; };
 const sets = JSON.parse(process.argv[2]), names = (process.argv[3] || 'simple,gallery,bottle,fox,glass').split(','), threads = +(process.argv[4] || 4), s = await serve(8442), med = a => a.sort((x, y) => x - y)[a.length >> 1], out = {};
 const boot = async () => { const b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] }), g = await b.newPage(); g.on('pageerror', e => console.log('ERR', e.message)); await g.goto('http://localhost:8442/bench.html'); await g.waitForFunction('window.ready');

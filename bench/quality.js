@@ -1,4 +1,4 @@
-import p from 'puppeteer-core'; import fs from 'node:fs'; import { serve } from '../server.js';
+import p from './browser.js'; import fs from 'node:fs'; import { serve } from '../server.js';
 const s = await serve(8431), b = await p.launch({ executablePath: '/usr/bin/chromium', args: ['--no-first-run', '--use-angle=gl', '--ignore-gpu-blocklist'] });
 const g = await b.newPage(); g.on('console', m => console.log('[page]', m.text())); g.on('pageerror', e => console.log('[err]', e.message));
 await g.goto('http://localhost:8431/bench.html'); await g.waitForFunction('window.ready');

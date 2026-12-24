@@ -1,5 +1,5 @@
 // Every frame of a moving camera on a simulated weak PC: time, resolution, awake workers. node bench/pace.js [scene] [threads] [frames]
-import p from 'puppeteer-core'; import { serve } from '../server.js';
+import p from './browser.js'; import { serve } from '../server.js';
 const [scene = 'leaves', threads = 2, frames = 120] = process.argv.slice(2), s = await serve(8446), b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] });
 const g = await b.newPage(); await g.goto('http://localhost:8446/bench.html'); await g.waitForFunction('window.ready');
 const rows = await g.evaluate(async (n, threads, frames) => {

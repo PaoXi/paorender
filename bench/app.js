@@ -1,5 +1,5 @@
 // Drop-in test: the same ordinary app must pick the CPU without a GPU, WebGL with one, and actually draw and survive a resize.
-import p from 'puppeteer-core'; import { serve } from '../server.js';
+import p from './browser.js'; import { serve } from '../server.js';
 const s = await serve(8441), exe = process.env.CHROME || '/usr/bin/chromium', wait = ms => new Promise(r => setTimeout(r, ms)); let ok = true;
 const soft = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 for (const [name, args, query, want] of [['no GPU', ['--disable-gpu'], '', 'CPU'], ['software WebGL only', soft, '', 'CPU'], ['GPU', ['--use-angle=gl', '--ignore-gpu-blocklist'], '', 'GPU'], ['GPU, forced CPU', ['--use-angle=gl', '--ignore-gpu-blocklist'], '?force=cpu', 'CPU']]) {

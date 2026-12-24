@@ -1,5 +1,5 @@
 // Compares: Chrome software WebGL (SwiftShader), this renderer (full / adaptive), and the real GPU. Same scenes, 1280x720.
-import p from 'puppeteer-core'; import fs from 'node:fs'; import os from 'node:os'; import { serve } from '../server.js';
+import p from './browser.js'; import fs from 'node:fs'; import os from 'node:os'; import { serve } from '../server.js';
 const N = +process.env.FRAMES || 90, ROUNDS = 3, names = (process.env.SCENES || 'simple,gallery,glass,leaves,product,bottle,fox,dense').split(','), sleep = ms => new Promise(r => setTimeout(r, ms));
 const chrome = process.env.CHROME || '/usr/bin/chromium', med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 const busy = async () => { const s = () => os.cpus().reduce((a, c) => { const t = Object.values(c.times).reduce((x, y) => x + y); return [a[0] + t - c.times.idle, a[1] + t]; }, [0, 0]); const a = s(); await sleep(1500); const b = s(); return (b[0] - a[0]) / (b[1] - a[1]); };

@@ -1,5 +1,5 @@
 // A weak PC (2 threads by default), camera moving then stopping: does automatic resolution keep it usable? node bench/weak.js [threads]
-import p from 'puppeteer-core'; import { serve } from '../server.js';
+import p from './browser.js'; import { serve } from '../server.js';
 const s = await serve(8445), b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] }), out = {};
 for (const n of ['simple', 'bottle', 'fox', 'glass', 'gallery', 'leaves']) for (const target of [0, 33]) {
   const g = await b.newPage(); await g.goto('http://localhost:8445/bench.html'); await g.waitForFunction('window.ready');

@@ -25,7 +25,7 @@ Differences to know about: shadows are on by default, `render()` returns a promi
 
     npm install
     npm start          # http://localhost:8420
-    npm test           # drop-in app + pixel-exact reuse (needs Chromium; CHROME=/path overrides)
+    npm test           # drop-in app + pixel-exact reuse (needs Chromium; CHROME=/path overrides; BROWSER=firefox uses Firefox)
     npm run bench      # speed and match against WebGL
     npm run build      # rebuild lib/core.wasm from src/core.c (needs clang and python3)
 
@@ -52,6 +52,8 @@ Like an eye, it spends effort where the picture changes.
 | `glass` | 57 ms | 27 ms | 57% |
 | `gallery` | 60 ms | 28 ms | 47% |
 | `leaves` | 83 ms | 29 ms | 45% |
+
+**Browsers:** tested in Chromium and in Firefox 162, both on Linux. All 9 scenes come out byte for byte the same in both, at similar speed (`node bench/browsers.js`). Safari is untested.
 
 Camera drift under `renderer.stillness` (0.05 px) counts as standing still.
 
@@ -95,7 +97,7 @@ Custom shaders, spot lights, shadows from other or several lights, morph targets
 `/` test scenes with overlays, `/viewer.html` open any .glb file, `/app.html` ordinary three.js app (`?force=cpu` or `?force=gpu`).
 
 ## Checks
-`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function, `node bench/viewer.js` viewer page.
+`node bench/run.js` speed and match against WebGL, `node bench/usage.js` CPU usage, `node bench/exact.js` reuse correctness, `node bench/attention.js` share of the screen redrawn, `node bench/ab.js <folder>` CPU time against another build (`MOVE=1` moves the camera; check both), `node bench/auto.js` and `node bench/weak.js` automatic resolution, `node bench/pace.js [scene]` every frame's time and resolution, `node bench/settings.js` cost and quality of renderer settings, `node bench/profile.js` CPU time per function (Chromium only), `node bench/browsers.js` Chromium against Firefox, `node bench/viewer.js` viewer page.
 
 ## Test assets
 WaterBottle and BoomBox (Microsoft, CC0) and Fox (PixelMannen CC0, rigging tomkranis and conversion @AsoboStudio and @scurest CC-BY 4.0) from the Khronos glTF Sample Assets. studio.hdr: "studio_small_09" from Poly Haven (CC0).

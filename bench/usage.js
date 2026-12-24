@@ -1,5 +1,5 @@
 // CPU usage (in cores) of the whole browser while showing a scene at a fixed 30 fps.
-import p from 'puppeteer-core'; import fs from 'node:fs'; import { serve } from '../server.js';
+import p from './browser.js'; import fs from 'node:fs'; import { serve } from '../server.js';
 const s = await serve(8436), out = {}, soft = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const ticks = root => { const kids = {}, t = {}; for (const d of fs.readdirSync('/proc')) if (/^\d+$/.test(d)) try { const f = fs.readFileSync(`/proc/${d}/stat`, 'utf8'); const a = f.slice(f.lastIndexOf(')') + 2).split(' '); (kids[a[1]] ??= []).push(d); t[d] = +a[11] + +a[12]; } catch {} let n = 0; const go = q => { n += t[q] ?? 0; (kids[q] ?? []).forEach(go); }; go(String(root)); return n; };
 for (const [label, mode] of [['still', 'still'], ['one moving object', 'product']]) for (const kind of ['software', 'noskip', 'ours']) {

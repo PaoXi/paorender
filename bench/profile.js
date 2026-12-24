@@ -1,5 +1,5 @@
 // Where the worker threads spend their time, by function, camera moving. node bench/profile.js [scenes]
-import p from 'puppeteer-core'; import { serve } from '../server.js';
+import p from './browser.js'; import { serve } from '../server.js';
 const s = await serve(8439), b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] });
 for (const n of (process.argv[2] || 'leaves').split(',')) {
   const g = await b.newPage(); await g.goto('http://localhost:8439/bench.html'); await g.waitForFunction('window.ready');

@@ -1,6 +1,6 @@
 // 60 frames of motion under a still camera, a camera move, more motion, then rest; every frame is compared.
 // Proves reuse is lossless: with a still camera, frames built by skipping unchanged blocks must equal full redraws, bit for bit.
-import p from 'puppeteer-core'; import { serve } from '../server.js';
+import p from './browser.js'; import { serve } from '../server.js';
 const s = await serve(8434), b = await p.launch({ executablePath: process.env.CHROME || '/usr/bin/chromium', args: ['--no-first-run', '--disable-gpu'] }), g = await b.newPage(); g.on('pageerror', e => console.log('ERR', e.message));
 await g.goto('http://localhost:8434/bench.html'); await g.waitForFunction('window.ready');
 const bad = await g.evaluate(async () => {

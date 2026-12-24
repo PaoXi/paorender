@@ -1,5 +1,5 @@
 // CPU time per frame of two builds, alternating: node bench/ab.js <folder with another lib/> [scenes] [threads]. Camera still, content moving; MOVE=1 moves the camera too.
-import p from 'puppeteer-core'; import fs from 'node:fs'; import { serve } from '../server.js';
+import p from './browser.js'; import fs from 'node:fs'; import { serve } from '../server.js';
 const ticks = root => { const kids = {}, t = {}; for (const d of fs.readdirSync('/proc')) if (/^\d+$/.test(d)) try { const f = fs.readFileSync(`/proc/${d}/stat`, 'utf8'), a = f.slice(f.lastIndexOf(')') + 2).split(' '); (kids[a[1]] ??= []).push(d); t[d] = +a[11] + +a[12]; } catch {} let n = 0; const go = q => { n += t[q] ?? 0; (kids[q] ?? []).forEach(go); }; go(String(root)); return n; };
 const other = process.argv[2], names = (process.argv[3] || 'simple,product,hidden,fox,bottle,glass').split(','), threads = +(process.argv[4] || 0) || undefined, s = await serve(8440), med = a => a.sort((x, y) => x - y)[a.length >> 1], N = 150, out = {};
 for (const n of names) {
