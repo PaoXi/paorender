@@ -3,6 +3,8 @@
 A CPU renderer for ordinary three.js apps, for people without a usable GPU. No WebGL or WebGPU needed. Early prototype.
 
 ## Use it in a three.js app
+    npm install github:PaoXi/paorender
+
 Change the line that creates the renderer:
 
 ```js
@@ -37,6 +39,13 @@ Differences to know about: shadows are on by default, `render()` returns a promi
     npm test           # drop-in app + pixel-exact reuse (needs Chromium; CHROME=/path overrides; BROWSER=firefox uses Firefox)
     npm run bench      # speed and match against WebGL
     npm run build      # rebuild lib/core.wasm from src/core.c (needs clang and python3)
+
+## For browser developers
+PaoRender is a library for web pages, not a WebGL implementation, so it cannot be dropped into a browser as it is: it reads the three.js scene, while a browser sees only WebGL calls. These parts may still be useful in a software renderer, and the MIT license lets you reuse them:
+
+- the rasteriser and lighting in `src/core.c`: plain C with 128-bit WebAssembly SIMD
+- the ways of skipping work in the next section, such as not lighting hidden surfaces, not drawing unchanged frames and testing cut-outs by blocks
+- the measurements in "Tried and dropped", to save you from trying the same
 
 ## How it saves work
 Like an eye, it spends effort where the picture changes.
