@@ -2,6 +2,8 @@
 
 A CPU renderer for ordinary three.js apps, for people without a usable GPU. No WebGL or WebGPU needed. Early prototype.
 
+**[Try the live demo](https://paoxi.github.io/paorender/)**
+
 ## Use it in a three.js app
 PaoRender is not on npm yet. Copy it into your project and install it from there:
 
