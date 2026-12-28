@@ -27,12 +27,12 @@ typedef struct { u32 W, H, stride, rows, tx, ty, nV, nVJ, nTJ; f32 p00, p11, p02
 typedef struct { // mirrored by lib/paorender.js
   u32 seq, jobV, jobT, jobS, jobTile, bar[3], done, refined, lowqLeft;         // 0..10
   u32 nThreads, reuse, still, quota, debug, sdirtyAny;                         // 11..16
-  u32 adaptive, aa, bg; f32 thr, amb[3]; u32 nLights, nS, ssize, unused[15]; // 17..41 (hashed)
+  u32 adaptive, aa, bg; f32 thr, amb[3]; u32 nLights, nS, ssize; f32 texk; u32 unused[14]; // 17..41 (hashed)
   f32 relax; u32 lights, smap, smin, smax, sdirty, bhash, bbb, lowq, touched, color, tslot;           // 42..53
   u32 env, tone; f32 expo; u32 bgenv; f32 bgint, v2w[9], envint;               // 54..68 (hashed)
   View v[2];                                                                   // 69.. (screen, shadow)
   u32 samples[MAXT], covered[MAXT], tilesDrawn[MAXT], blocks[MAXT], overflow, pixels[MAXT]; // 119..
-  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg, shadows; f32 before;                                                   // 280.. per-pixel signatures, changed shadow depths
+  u32 sig, slo, shi, tkey[2], seat, assets, nAssets, jobA, rev, dfg, shadows; f32 before; u32 big, small, bigw, bigdirty, bigall, jobC, jobU, bar3, bar4;                                                   // 280.. per-pixel signatures, changed shadow depths
 } Frame;
 typedef struct { // 64 words, all hashed except moving
   f32 mv[12], nm[9];
@@ -85,12 +85,12 @@ INL f32 fmx(f32 a, f32 b) { return a > b ? a : b; }
 INL u64 mix(u64 h, u64 v) { h ^= v; h *= 0x9E3779B97F4A7C15ull; return h ^ (h >> 29); }
 static u64 hashw(u64 h, const u32 *p, int n) { for (int i = 0; i < n; i++) h = mix(h, p[i]); return h; }
 
-static void barrier(int k) {
-  u32 n = __atomic_add_fetch(&F.bar[k], 1, __ATOMIC_SEQ_CST);
-  if (n == F.nThreads) { __builtin_wasm_memory_atomic_notify((int *)&F.bar[k], MAXT); return; }
-  for (int i = 0; i < 4000; i++) if (__atomic_load_n(&F.bar[k], __ATOMIC_SEQ_CST) == F.nThreads) return;
-  while ((n = __atomic_load_n(&F.bar[k], __ATOMIC_SEQ_CST)) != F.nThreads)
-    __builtin_wasm_memory_atomic_wait32((int *)&F.bar[k], n, -1);
+static void barrier(u32 *k) {
+  u32 n = __atomic_add_fetch(k, 1, __ATOMIC_SEQ_CST);
+  if (n == F.nThreads) { __builtin_wasm_memory_atomic_notify((int *)k, MAXT); return; }
+  for (int i = 0; i < 4000; i++) if (__atomic_load_n(k, __ATOMIC_SEQ_CST) == F.nThreads) return;
+  while ((n = __atomic_load_n(k, __ATOMIC_SEQ_CST)) != F.nThreads)
+    __builtin_wasm_memory_atomic_wait32((int *)k, n, -1);
 }
 
 
@@ -500,7 +500,7 @@ static void cut_setup(Cut *q, int shadow, const Tri *t) {
   q->u0 = a->u*q->w0; q->uA = a->u*q->wA + t->q1A*e1u + t->q2A*e2u; q->uB = a->u*q->wB + t->q1B*e1u + t->q2B*e2u;
   q->v0 = a->v*q->w0; q->vA = a->v*q->wA + t->q1A*e1v + t->q2A*e2v; q->vB = a->v*q->wB + t->q1B*e1v + t->q2B*e2v;
   // mip level from texel area / pixel area of the triangle
-  f32 px2 = __builtin_fabsf((b->sx - a->sx)*(e->sy - a->sy) - (e->sx - a->sx)*(b->sy - a->sy)), rho = __builtin_fabsf((b->u - a->u)*(e->v - a->v) - (b->v - a->v)*(e->u - a->u))*tx->w*tx->h/fmx(px2, 1e-6f);
+  f32 px2 = __builtin_fabsf((b->sx - a->sx)*(e->sy - a->sy) - (e->sx - a->sx)*(b->sy - a->sy)), rho = __builtin_fabsf((b->u - a->u)*(e->v - a->v) - (b->v - a->v)*(e->u - a->u))*tx->w*tx->h/fmx(px2, 1e-6f)*(shadow ? 1 : F.texk);
   f32 lod = rho > 1 ? fmn(.5f*log2a(rho), tx->levels - 1) : 0; if (lod < 0) lod = 0;
   q->l = (int)lod; q->f = lod - q->l; if (q->f <= .004f) q->f = 0;
   q->lim = d->atest/fmx(d->opacity, 1e-6f)*(tx->bytes ? 255.f : 32767.f);   // in stored units
@@ -621,7 +621,7 @@ INL void uv4(const u32 *id, int same, const Plane *pl, v4 px, v4 py, UV *o) {
 INL void fetch4(const u32 *tx, const UV *q, v4 *out, int coh) {
   if (coh > 0 && same4(tx)) {
     const Tex *t = (Tex *)tx[0]; v4 tw = S(t->w), th = S(t->h), a = mul(tw, q->ux), b = mul(th, q->vx), e = mul(tw, q->uy), g = mul(th, q->vy);
-    v4 rho = vmax(add(mul(a, a), mul(b, b)), add(mul(e, e), mul(g, g))); f32 lo = hmin(rho), hi = hmax(rho);
+    v4 rho = vmax(add(mul(a, a), mul(b, b)), add(mul(e, e), mul(g, g))); rho = mul(rho, S(F.texk)); f32 lo = hmin(rho), hi = hmax(rho);
     if (hi < lo*1.3f || hi <= 1) { f32 m = .5f*(lo + hi); tex4(t, q->u, q->v, m > 1 ? .5f*log2a(m) : 0, out); return; }
   }
   f32 u[4], v[4], ux[4], uy[4], vx[4], vy[4];
@@ -629,7 +629,7 @@ INL void fetch4(const u32 *tx, const UV *q, v4 *out, int coh) {
   for (int i = 0; i < 4; i++) {
     const Tex *t = (Tex *)tx[i];
     if (!t) { out[i] = S(1); continue; }
-    f32 a = ux[i]*t->w, b = vx[i]*t->h, e = uy[i]*t->w, g = vy[i]*t->h, rho = fmx(a*a + b*b, e*e + g*g);
+    f32 a = ux[i]*t->w, b = vx[i]*t->h, e = uy[i]*t->w, g = vy[i]*t->h, rho = fmx(a*a + b*b, e*e + g*g)*F.texk;
     out[i] = texlod(t, u[i], v[i], rho > 1 ? .5f*log2a(rho) : 0);
   }
   transpose(out);
@@ -1014,7 +1014,7 @@ static int interp_block(TileCtx *c, int x, int y, int n) {
     v4 dx = sub(wasm_f32x4_make(X, X+e, X, X+e), S(tr->x0)), dy = sub(wasm_f32x4_make(Y, Y, Y+e, Y+e), S(tr->y0)), w = dvd(S(1), add(S(tr->iw0), add(mul(dx, S(tr->iwA)), mul(dy, S(tr->iwB)))));
     v4 U = mul(w, add(S(su), add(mul(dx, S(ux)), mul(dy, S(uy))))), V = mul(w, add(S(sv), add(mul(dx, S(vx)), mul(dy, S(vy))))), tw = mul(w, S(t->w)), th = mul(w, S(t->h));
     v4 p = mul(tw, sub(S(ux), mul(U, S(tr->iwA)))), q = mul(th, sub(S(vx), mul(V, S(tr->iwA)))), m = mul(tw, sub(S(uy), mul(U, S(tr->iwB)))), n4 = mul(th, sub(S(vy), mul(V, S(tr->iwB))));
-    wasm_v128_store(lod, vmax(add(mul(p, p), mul(q, q)), add(mul(m, m), mul(n4, n4)))); for (int q = 0; q < 4; q++) lod[q] = lod[q] > 1 ? .5f*log2a(lod[q]) : 0;
+    wasm_v128_store(lod, mul(vmax(add(mul(p, p), mul(q, q)), add(mul(m, m), mul(n4, n4))), S(F.texk))); for (int q = 0; q < 4; q++) lod[q] = lod[q] > 1 ? .5f*log2a(lod[q]) : 0;
   }
   f32 s[3][4], dd[3][4]; for (int q = 0; q < 3; q++) { wasm_v128_store(s[q], l.s[q]); wasm_v128_store(dd[q], l.d[q]); }
   for (int j = 0; j < n; j++) {
@@ -1376,6 +1376,87 @@ static void tile(u32 ti, TileCtx *c, u32 tid, u64 fh) {
   __builtin_memcpy((u64 *)F.touched + ti*64, c->out, sizeof c->out);
 }
 
+// ---------- enlarging a frame drawn at a low resolution ----------
+// Twice the size. Each new pixel is a weighted sum of 4x4 small ones; the 72 sets of weights, one per edge direction, straightness
+// and strength, were learned from pairs of small and full frames (the idea of RAISR, Romano et al. 2016). Blocks without contrast
+// are just interpolated, and areas that did not change since the last frame are kept.
+INL void classes(const u32 *p, int st, u32 *cl) {         // edge direction, straightness and strength for 4x4 pixels
+  v4 L[8][2], X[6][2], Y[6][2], D[6][2];                  // luma of 8x8, then gradient products of 6x6 (in 8 wide rows)
+  for (int y = 0; y < 8; y++) for (int h = 0; h < 2; h++) { v4 c = wasm_v128_load(p + (y - 2)*st - 2 + h*4), m = wasm_i32x4_const_splat(255);
+    L[y][h] = add(add(mul(wasm_f32x4_convert_i32x4(wasm_v128_and(c, m)), S(.299f)), mul(wasm_f32x4_convert_i32x4(wasm_v128_and(wasm_u32x4_shr(c, 8), m)), S(.587f))), mul(wasm_f32x4_convert_i32x4(wasm_v128_and(wasm_u32x4_shr(c, 16), m)), S(.114f))); }
+  for (int y = 0; y < 6; y++) {                           // columns 0..3 and 2..5 of the 6
+    v4 a = L[y+1][0], b = L[y+1][1], n0 = L[y][0], n1 = L[y][1], s0 = L[y+2][0], s1 = L[y+2][1];
+    v4 gx0 = sub(wasm_i32x4_shuffle(a, b, 2, 3, 4, 5), a), gx1 = sub(b, wasm_i32x4_shuffle(a, b, 2, 3, 4, 5));
+    v4 d0 = sub(s0, n0), d1 = sub(s1, n1), gy0 = wasm_i32x4_shuffle(d0, d1, 1, 2, 3, 4), gy1 = wasm_i32x4_shuffle(d0, d1, 3, 4, 5, 6);
+    X[y][0] = mul(gx0, gx0); X[y][1] = mul(gx1, gx1); Y[y][0] = mul(gy0, gy0); Y[y][1] = mul(gy1, gy1); D[y][0] = mul(gx0, gy0); D[y][1] = mul(gx1, gy1);
+  }
+#define ROW(M, y) add(add(M[y][0], wasm_i32x4_shuffle(M[y][0], M[y][1], 1, 2, 3, 5)), M[y][1])   /* sums of columns i, i+1, i+2; [0] holds 0..3, [1] holds 2..5 */
+  v4 rx[6], ry[6], rd[6]; for (int y = 0; y < 6; y++) { rx[y] = ROW(X, y); ry[y] = ROW(Y, y); rd[y] = ROW(D, y); }
+  for (int y = 0; y < 4; y++) {
+    const v4 k = S(1.f/(9*4*65025.f)); v4 a = mul(add(add(rx[y], rx[y+1]), rx[y+2]), k), d = mul(add(add(ry[y], ry[y+1]), ry[y+2]), k), c = mul(add(add(rd[y], rd[y+1]), rd[y+2]), k);
+    v4 x = sub(a, d), yy = add(c, c), h = mul(add(a, d), S(.5f)), s = mul(wasm_f32x4_sqrt(add(mul(x, x), mul(yy, yy))), S(.5f)), l1 = add(h, s), l2 = wasm_f32x4_max(sub(h, s), S(0));
+    v4 ax = wasm_f32x4_abs(x), ay = wasm_f32x4_abs(yy), t = S(.41421356f), one = wasm_i32x4_const_splat(1);
+    v4 hy = wasm_f32x4_gt(ay, mul(ax, t)), hx = wasm_f32x4_gt(ax, mul(ay, t)), nx = wasm_f32x4_lt(x, S(0)), ny = wasm_f32x4_lt(yy, S(0));
+    // octant 0..7 counter-clockwise: 0 = +x, 2 = +y, 4 = -x, 6 = -y
+    v4 o = wasm_v128_bitselect(wasm_v128_bitselect(one, wasm_i32x4_const_splat(2), hx), wasm_i32x4_const_splat(0), hy);
+    o = wasm_v128_bitselect(wasm_i32x4_sub(wasm_i32x4_const_splat(4), o), o, nx); o = wasm_v128_bitselect(wasm_i32x4_sub(wasm_i32x4_const_splat(8), o), o, ny); o = wasm_v128_and(o, wasm_i32x4_const_splat(7));
+    v4 co = wasm_i32x4_neg(wasm_i32x4_add(wasm_f32x4_lt(l2, mul(l1, S(.28994083f))), wasm_f32x4_lt(l2, mul(l1, S(.031141869f))))), g = wasm_i32x4_neg(wasm_i32x4_add(wasm_f32x4_gt(l1, S(6.4e-5f)), wasm_f32x4_gt(l1, S(1.6e-3f))));
+    wasm_v128_store(cl + y*4, wasm_i32x4_add(wasm_i32x4_mul(o, wasm_i32x4_const_splat(9)), wasm_i32x4_add(wasm_i32x4_mul(co, wasm_i32x4_const_splat(3)), g)));
+  }
+}
+static void enlarge(const u32 *src, int st, u32 *dst, int dt, int x0, int x1, int y0, int y1, const short *W) {
+  const v4 lim = wasm_i8x16_splat(8);
+  for (int y = y0; y < y1; y += 4) for (int x = x0; x < x1; x += 4) {
+    const u32 *p = src + y*st + x; u32 *o = dst + 2*y*dt + 2*x; v4 lo = wasm_v128_load(p - st - 1), hi = lo;
+    for (int j = -1; j < 5; j++) { v4 a = wasm_v128_load(p + j*st - 1), b = wasm_v128_load(p + j*st + 1); lo = wasm_u8x16_min(lo, wasm_u8x16_min(a, b)); hi = wasm_u8x16_max(hi, wasm_u8x16_max(a, b)); }
+    lo = wasm_u8x16_min(lo, wasm_i32x4_shuffle(lo, lo, 2, 3, 0, 1)); lo = wasm_u8x16_min(lo, wasm_i32x4_shuffle(lo, lo, 1, 0, 3, 2)); hi = wasm_u8x16_max(hi, wasm_i32x4_shuffle(hi, hi, 2, 3, 0, 1)); hi = wasm_u8x16_max(hi, wasm_i32x4_shuffle(hi, hi, 1, 0, 3, 2));
+    if (!wasm_v128_any_true(wasm_u8x16_sub_sat(wasm_i8x16_sub(hi, lo), lim))) {
+      for (int j = 0; j < 4; j++) for (int s = 0; s < 2; s++) {     // 9 3 3 1 on 16 bit channels
+        const u32 *r = p + j*st, *q = r + (s ? st : -st);
+        for (int h = 0; h < 4; h += 2) {
+#define W16(a) wasm_u16x8_load8x8(a)
+          v4 c = wasm_i16x8_add(wasm_i16x8_mul(W16(r + h), wasm_i16x8_const_splat(3)), W16(q + h)), l = wasm_i16x8_add(wasm_i16x8_mul(W16(r + h - 1), wasm_i16x8_const_splat(3)), W16(q + h - 1)), g = wasm_i16x8_add(wasm_i16x8_mul(W16(r + h + 1), wasm_i16x8_const_splat(3)), W16(q + h + 1));
+          c = wasm_i16x8_add(wasm_i16x8_mul(c, wasm_i16x8_const_splat(3)), wasm_i16x8_const_splat(8)); l = wasm_u16x8_shr(wasm_i16x8_add(c, l), 4); g = wasm_u16x8_shr(wasm_i16x8_add(c, g), 4);
+          wasm_v128_store(o + (2*j + s)*dt + 2*h, wasm_u8x16_narrow_i16x8(wasm_i64x2_shuffle(l, g, 0, 2), wasm_i64x2_shuffle(l, g, 1, 3)));
+        }
+      }
+      continue;
+    }
+    _Alignas(16) u32 cl[16]; classes(p, st, cl);
+    for (int j = 0; j < 4; j++) {
+      v4 P[5][7];                                          // pairs of neighbours, rgba interleaved: r0 r1 g0 g1 b0 b1 a0 a1
+      for (int k = 0; k < 5; k++) { const u32 *r = p + (j + k - 2)*st - 2; for (int i = 0; i < 7; i++) { v4 c = wasm_v128_load64_zero(r + i); P[k][i] = wasm_u16x8_extend_low_u8x16(wasm_i8x16_shuffle(c, c, 0,4,1,5,2,6,3,7, 0,4,1,5,2,6,3,7)); } }
+      for (int i = 0; i < 4; i++) {
+        const short *k = W + cl[j*4 + i]*64; v4 out[4];
+        for (int ph = 0; ph < 4; ph++, k += 16) {
+          int a = ph >> 1, b = i + (ph & 1); v4 s = wasm_i32x4_const_splat(4096), k0 = wasm_v128_load(k), k1 = wasm_v128_load(k + 8);
+#define DOT(r, c, kk, n) s = wasm_i32x4_add(s, wasm_i32x4_dot_i16x8(P[a + r][b + c], wasm_i32x4_shuffle(kk, kk, n, n, n, n)));
+          DOT(0, 0, k0, 0) DOT(0, 2, k0, 1) DOT(1, 0, k0, 2) DOT(1, 2, k0, 3) DOT(2, 0, k1, 0) DOT(2, 2, k1, 1) DOT(3, 0, k1, 2) DOT(3, 2, k1, 3)
+          out[ph] = wasm_i32x4_shr(s, 13);
+        }
+        v4 r = wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(out[0], out[1]), wasm_i16x8_narrow_i32x4(out[2], out[3]));
+        r = wasm_v128_or(r, wasm_i32x4_const_splat((int)0xff000000)); wasm_v128_store64_lane(o + 2*j*dt + 2*i, r, 0); wasm_v128_store64_lane(o + (2*j + 1)*dt + 2*i, r, 1);
+      }
+    }
+  }
+}
+static void keep_small(u32 t) {                          // 32 rows: copy them into the padded picture and note what changed
+  const View *w = F.v; int W = w->W, H = w->H, st = (W + 23) & ~7, tx = (W + 31) >> 5, y1 = t*32 + 32 < H ? t*32 + 32 : H; u32 *f = (u32 *)F.bigdirty + t*tx; for (int i = 0; i < tx; i++) f[i] = F.bigall;
+  for (int y = t*32; y < y1; y++) {
+    const u32 *s = (u32 *)F.color + y*w->stride; u32 *d = (u32 *)F.small + (y + 4)*st + 4;
+    for (int i = 0; i < tx; i++) { v4 e = S(0); int k = i*32, x1 = k + 32 < W ? k + 32 : W; for (; k + 4 <= x1; k += 4) { v4 a = wasm_v128_load(s + k); e = wasm_v128_or(e, wasm_v128_xor(a, wasm_v128_load(d + k))); wasm_v128_store(d + k, a); } u32 q = 0; for (; k < x1; k++) { q |= s[k] ^ d[k]; d[k] = s[k]; } if (q || wasm_v128_any_true(e)) f[i] = 1; }
+    for (int k = 1; k <= 4; k++) d[-k] = d[0];
+    for (int k = W; k < st - 4; k++) d[k] = d[W - 1];
+    for (int k = 1; k <= 4 && !y; k++) __builtin_memcpy(d - 4 - k*st, d - 4, st*4);
+    for (int k = 1; k <= 8 && y == H - 1; k++) __builtin_memcpy(d - 4 + k*st, d - 4, st*4);
+  }
+}
+static void enlarge_tile(u32 t) {
+  const View *w = F.v; int W = w->W, H = w->H, st = (W + 23) & ~7, tx = (W + 31) >> 5, ty = (H + 31) >> 5, x = t%tx, y = t/tx; u32 any = 0;
+  for (int j = y ? y - 1 : 0; j <= y + 1 && j < ty; j++) for (int i = x ? x - 1 : 0; i <= x + 1 && i < tx; i++) any |= ((u32 *)F.bigdirty)[j*tx + i];
+  if (any) enlarge((u32 *)F.small + 4*st + 4, st, (u32 *)F.big, w->stride*2, x*32, x*32 + 32 < W ? x*32 + 32 : W, y*32, y*32 + 32 < H ? y*32 + 32 : H, (short *)F.bigw);
+}
+
 static void asset(const u32 *a);
 __attribute__((import_module("env"), import_name("now"))) double now(void);
 __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
@@ -1384,18 +1465,22 @@ __attribute__((export_name("run_frame"))) int run_frame(u32 tid) {
   TileCtx *c = ctxs + tid; Bins b[2]; View *v = F.v; double t0 = tid ? 0 : now();
   c->samples = c->covered = c->blocks = c->pixels = 0; F.tilesDrawn[tid] = 0;
   while ((i = __atomic_fetch_add(&F.jobV, 1, __ATOMIC_RELAXED)) < v[0].nVJ + v[1].nVJ) { int s = i >= v[0].nVJ; vertex_job(v + s, (Job *)v[s].vjobs + (s ? i - v[0].nVJ : i)); }
-  barrier(0);
+  barrier(F.bar + 0);
   u64 h[2] = { hashw(hashw(99, &F.adaptive, 25), &v[0].W, 2), 5 }; h[0] = hashw(hashw(h[0], (u32 *)&v[0].p00, 5), &F.env, 15);
   for (int s = 0; s < 2; s++) {
     u32 nt = v[s].tx*v[s].ty; b[s] = (Bins){ (Chunk *)v[s].chunks + tid*v[s].cap, 1, (u32 *)v[s].heads + tid*nt, (u64 *)v[s].thash + tid*nt };
     if (nt) { __builtin_memset(b[s].heads, 0, nt*4); __builtin_memset(b[s].hash, 0, nt*8); }
   }
   while ((i = __atomic_fetch_add(&F.jobT, 1, __ATOMIC_RELAXED)) < v[0].nTJ + v[1].nTJ) { int s = i >= v[0].nTJ; tri_job(v + s, (Job *)v[s].tjobs + (s ? i - v[0].nTJ : i), b + s, h[s]); }
-  barrier(1);
+  barrier(F.bar + 1);
   while ((i = __atomic_fetch_add(&F.jobS, 1, __ATOMIC_RELAXED)) < v[1].tx*v[1].ty) shadow_tile(i, c);
-  barrier(2); if (!tid) F.before = now() - t0;          // ms before the first pixel: geometry and shadow maps, the same at any resolution
+  barrier(F.bar + 2); if (!tid) F.before = now() - t0;          // ms before the first pixel: geometry and shadow maps, the same at any resolution
   if (F.sdirtyAny) moved_range(c);
   while ((i = __atomic_fetch_add(&F.jobTile, 1, __ATOMIC_RELAXED)) < v[0].tx*v[0].ty) tile(i, c, tid, h[0]);
+  if (F.big) {
+    barrier(&F.bar3); while ((i = __atomic_fetch_add(&F.jobC, 1, __ATOMIC_RELAXED)) < (v[0].H + 31) >> 5) keep_small(i);
+    barrier(&F.bar4); while ((i = __atomic_fetch_add(&F.jobU, 1, __ATOMIC_RELAXED)) < ((v[0].W + 31) >> 5)*((v[0].H + 31) >> 5)) enlarge_tile(i);
+  }
   F.samples[tid] = c->samples; F.covered[tid] = c->covered; F.blocks[tid] = c->blocks; F.pixels[tid] = c->pixels;
   return __atomic_add_fetch(&F.done, 1, __ATOMIC_SEQ_CST) == F.nThreads;
 }

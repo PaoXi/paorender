@@ -3,7 +3,7 @@ import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath }
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), out = path.join(root, 'dist'), three = process.env.THREE_DIR || path.join(root, 'node_modules/three'), cp = (a, b) => { fs.mkdirSync(path.dirname(path.join(out, b)), { recursive: true }); fs.copyFileSync(a, path.join(out, b)); };
 fs.rmSync(out, { recursive: true, force: true });
 for (const f of ['index.html', 'main.js']) cp(path.join(root, 'demo', f), f);
-cp(path.join(root, 'lib/isolate.js'), 'isolate.js'); for (const f of ['paorender.js', 'worker.js', 'lod.js', 'dfg.js', 'core.wasm']) cp(path.join(root, 'lib', f), 'lib/' + f);
+cp(path.join(root, 'lib/isolate.js'), 'isolate.js'); for (const f of ['paorender.js', 'worker.js', 'lod.js', 'dfg.js', 'upscale.js', 'core.wasm']) cp(path.join(root, 'lib', f), 'lib/' + f);
 for (const f of ['Fox.glb', 'WaterBottle.glb', 'studio.hdr']) cp(path.join(root, 'web/assets', f), 'assets/' + f);
 const built = f => path.join(three, 'build', f), min = fs.existsSync(built('three.module.min.js')) ? '.min' : '';   // r188 has no minified files
 cp(built(`three.module${min}.js`), 'three/three.module.min.js'); if (fs.existsSync(built(`three.core${min}.js`))) cp(built(`three.core${min}.js`), `three/three.core${min}.js`);

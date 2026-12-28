@@ -4,7 +4,7 @@ const [scene = 'leaves', threads = 2, frames = 120] = process.argv.slice(2), s =
 const g = await b.newPage(); await g.goto('http://localhost:8446/bench.html'); await g.waitForFunction('window.ready');
 const rows = await g.evaluate(async (n, threads, frames) => {
   const { PaoRenderer } = await import('/lib/paorender.js'), { scenes } = await import('./scenes.js'), r = await PaoRenderer.create({ threads }), sc = await scenes[n].make(), cam = sc.camera.clone(), out = []; r.setSize(1280, 720, false); r.toneMapping = sc.toneMapping ?? 0;
-  for (let i = 0; i < frames; i++) { sc.update(5 + i / 30); cam.copy(sc.camera); cam.updateMatrixWorld(); await r.render(sc.scene, cam); const f = r.info; out.push([f.total, f.setup, f.core, f.present, r.domElement.width / 1280 * 100, f.workers]); }
+  for (let i = 0; i < frames; i++) { sc.update(5 + i / 30); cam.copy(sc.camera); cam.updateMatrixWorld(); await r.render(sc.scene, cam); const f = r.info; out.push([f.total, f.setup, f.core, f.present, r.w / 1280 * 100, f.workers]); }
   return out;
 }, scene, +threads, +frames);
 console.log('frame total setup core present res% workers'); rows.forEach((r, i) => console.log(i, ...r.map(x => +(+x).toFixed(1))));
